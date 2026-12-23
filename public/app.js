@@ -1,0 +1,1544 @@
+const loginForm = document.getElementById('loginForm');
+const loginButton = document.getElementById('loginButton');
+const loginMessage = document.getElementById('loginMessage');
+const passwordInput = document.getElementById('password');
+const togglePassword = document.getElementById('togglePassword');
+
+// Authentication and conversation data stay in browser memory.
+let authToken = null;
+let currentUser = null;
+let conversationId = null;
+let isSending = false;
+let isLoadingPatients = false;
+let isLoadingAppointments = false;
+let appointments = [];
+let patients = [];
+let selectedPatientId = null;
+let selectedAppointmentId = null;
+
+// Generate a conversation ID accepted by the backend.
+function createConversationId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+    }
+
+    return 'conversation_' + Date.now() + '_' +
+        Math.random().toString(36).slice(2, 12);
+}
+
+// Safely display text.
+function escapeHTML(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[character]);
+}
+
+// Show or hide the password.
+togglePassword.addEventListener('click', () => {
+    const isPassword = passwordInput.type === 'password';
+    passwordInput.type = isPassword ? 'text' : 'password';
+    togglePassword.textContent = isPassword ? 'Hide' : 'Show';
+});
+
+// Handle login.
+loginForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+
+    loginMessage.textContent = '';
+    loginButton.disabled = true;
+    loginButton.textContent = 'Signing in...';
+
+    const email = document.getElementById('email').value.trim();
+    const password = passwordInput.value;
+
+    try {
+        const response = await fetch('/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.message || 'Login failed.');
+        }
+
+        if (!data.token || !data.user) {
+            throw new Error('Invalid login response from server.');
+        }
+
+        authToken = data.token;
+        currentUser = data.user;
+        conversationId = createConversationId();
+
+        showAssistantScreen();
+
+    } catch (error) {
+        loginMessage.textContent = error.message;
+    } finally {
+        if (document.getElementById('loginButton')) {
+            loginButton.disabled = false;
+            loginButton.textContent = 'Sign In';
+        }
+    }
+});
+
+// Display the signed-in application.
+function showAssistantScreen() {
+    const loginCard = document.querySelector('.login-card');
+    loginCard.classList.add('assistant-card');
+
+    loginCard.innerHTML = `
+        <div class="assistant-header">
+            <div>
+                <div class="brand-icon">+</div>
+                <h1>Healthcare AI</h1>
+                <p class="subtitle">Clinical Assistant</p>
+            </div>
+
+            <div class="account-info">
+                <span class="user-name">${escapeHTML(currentUser.full_name)}</span>
+                <span class="user-role">${escapeHTML(currentUser.role)}</span>
+                <button type="button" id="logoutButton" class="secondary-button">
+                    Sign Out
+                </button>
+            </div>
+        </div>
+
+        <nav class="app-navigation" aria-label="Main navigation">
+            <button type="button" id="assistantTab" class="nav-tab active">
+                AI Assistant
+            </button>
+            <button type="button" id="patientsTab" class="nav-tab">
+                Patients
+            </button>
+            <button type="button" id="appointmentsTab" class="nav-tab">
+                Appointments
+            </button>
+        </nav>
+
+        <section id="assistantView" class="app-view">
+            <div class="chat-toolbar">
+                <div>
+                    <h2>AI Assistant</h2>
+                    <p>Ask questions about patients and appointments.</p>
+                </div>
+
+                <button type="button" id="newConversationButton"
+                    class="secondary-button">
+                    + New Conversation
+                </button>
+            </div>
+
+            <section id="chatMessages" class="chat-messages" aria-live="polite">
+                <div class="chat-welcome">
+                    <h3>How can I help?</h3>
+                    <p>Send a message to begin. You can ask follow-up questions in the same conversation.</p>
+                </div>
+            </section>
+
+            <form id="chatForm" class="chat-form">
+                <textarea
+                    id="chatInput"
+                    maxlength="2000"
+                    rows="2"
+                    placeholder="Type your message here..."
+                    aria-label="Message to Healthcare AI"
+                    required
+                ></textarea>
+
+                <div class="chat-input-footer">
+                    <span id="characterCount">0 / 2000</span>
+                    <button type="submit" id="sendButton" class="login-button">
+                        Send
+                    </button>
+                </div>
+            </form>
+
+            <p id="chatStatus" class="chat-status" role="status">
+                Your session token is held in memory.
+            </p>
+        </section>
+
+        <section id="patientsView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Patients</h2>
+                    <p>View active patient records available to your account.</p>
+                </div>
+
+                <div class="patients-toolbar-actions">
+                    <button type="button" id="addPatientButton"
+                        class="login-button">
+                        Add Patient
+                    </button>
+
+                    <button type="button" id="refreshPatientsButton"
+                        class="secondary-button">
+                        Refresh
+                    </button>
+                </div>
+            </div>
+
+            <section id="addPatientFormSection" class="add-patient-section" hidden>
+                <h3>Register New Patient</h3>
+                <p>Enter the patient's information below.</p>
+
+                <form id="addPatientForm">
+                    <div class="add-patient-grid">
+                        <div class="form-field">
+                            <label for="newPatientFirstName">First Name *</label>
+                            <input type="text" id="newPatientFirstName"
+                                name="first_name" maxlength="100" required>
+                        </div>
+
+                        <div class="form-field">
+                            <label for="newPatientLastName">Last Name *</label>
+                            <input type="text" id="newPatientLastName"
+                                name="last_name" maxlength="100" required>
+                        </div>
+
+                        <div class="form-field">
+                            <label for="newPatientDob">Date of Birth *</label>
+                            <input type="date" id="newPatientDob"
+                                name="date_of_birth" required>
+                        </div>
+
+                        <div class="form-field">
+                            <label for="newPatientGender">Gender</label>
+                            <select id="newPatientGender" name="gender">
+                                <option value="">Select gender</option>
+                                <option value="Male">Male</option>
+                                <option value="Female">Female</option>
+                                <option value="Other">Other</option>
+                                <option value="Prefer not to say">Prefer not to say</option>
+                            </select>
+                        </div>
+
+                        <div class="form-field">
+                            <label for="newPatientEmail">Email</label>
+                            <input type="email" id="newPatientEmail"
+                                name="email" maxlength="254">
+                        </div>
+
+                        <div class="form-field">
+                            <label for="newPatientPhone">Phone</label>
+                            <input type="tel" id="newPatientPhone"
+                                name="phone" maxlength="30">
+                        </div>
+                    </div>
+
+                    <p id="addPatientStatus" class="patients-status"
+                        role="status"></p>
+
+                    <div class="add-patient-actions">
+                        <button type="submit" id="savePatientButton"
+                            class="login-button">
+                            Save Patient
+                        </button>
+
+                        <button type="button" id="cancelAddPatientButton"
+                            class="secondary-button">
+                            Cancel
+                        </button>
+                    </div>
+                </form>
+            </section>
+
+            <div class="patients-summary">
+                <div>
+                    <span class="summary-label">Patients available</span>
+                    <strong id="patientCount">0</strong>
+                </div>
+            </div>
+
+            <div class="patient-search">
+                <label for="patientSearch">Search patients</label>
+                <input
+                    type="search"
+                    id="patientSearch"
+                    placeholder="Search by name, ID, email, or phone..."
+                >
+            </div>
+
+            <p id="patientsStatus" class="patients-status" role="status">
+                Select Patients to load records.
+            </p>
+
+            <div class="patients-table-wrapper">
+                <table class="patients-table">
+                    <thead>
+                        <tr>
+                            <th>Patient ID</th>
+                            <th>First Name</th>
+                            <th>Last Name</th>
+                            <th>Date of Birth</th>
+                            <th>Gender</th>
+                            <th>Email</th>
+                            <th>Phone</th>
+                        </tr>
+                    </thead>
+                    <tbody id="patientsTableBody">
+                        <tr>
+                            <td colspan="7">Patient records have not been loaded.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <p id="patientResultsCount" class="patient-results-count"></p>
+        </section>
+
+        <section id="appointmentsView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Appointments</h2>
+                    <p>View appointments available to your account.</p>
+                </div>
+
+                <div class="patients-toolbar-actions">
+				
+				
+					<button type="button" id="addAppointmentButton"
+						class="login-button">
+						Add Appointment
+					</button>
+				
+                    <button type="button" id="refreshAppointmentsButton"
+                        class="secondary-button">
+                        Refresh
+                    </button>
+                </div>
+            </div>
+
+
+
+			<section id="addAppointmentFormSection"
+				class="add-patient-section" hidden>
+				<h3>Schedule New Appointment</h3>
+				<p>Enter the appointment information below.</p>
+
+				<form id="addAppointmentForm">
+					<div class="add-patient-grid">
+						<div class="form-field">
+							<label for="newAppointmentPatient">Patient *</label>
+							<select id="newAppointmentPatient"
+								name="patient_id" required>
+								<option value="">Select a patient</option>
+							</select>
+						</div>
+
+						<div class="form-field">
+							<label for="newAppointmentDate">Date and Time *</label>
+							<input type="datetime-local"
+								id="newAppointmentDate"
+								name="appointment_date" required>
+						</div>
+
+						<div class="form-field">
+							<label for="newAppointmentType">Appointment Type *</label>
+							<input type="text" id="newAppointmentType"
+								name="appointment_type" maxlength="100"
+								placeholder="e.g. Consultation" required>
+						</div>
+
+						<div class="form-field">
+							<label for="newAppointmentProvider">Provider</label>
+							<input type="text" id="newAppointmentProvider"
+								name="provider_name" maxlength="150">
+						</div>
+
+						<div class="form-field">
+							<label for="newAppointmentDuration">Duration (minutes)</label>
+							<input type="number" id="newAppointmentDuration"
+								name="duration_minutes" min="1" max="1440"
+								placeholder="Leave blank for default">
+						</div>
+
+						<div class="form-field">
+							<label for="newAppointmentReason">Reason</label>
+							<input type="text" id="newAppointmentReason"
+								name="reason" maxlength="500">
+						</div>
+					</div>
+
+					<p id="addAppointmentStatus" class="patients-status"
+						role="status"></p>
+
+					<div class="add-patient-actions">
+						<button type="submit" id="saveAppointmentButton"
+							class="login-button">
+							Save Appointment
+						</button>
+
+						<button type="button" id="cancelAddAppointmentButton"
+							class="secondary-button">
+							Cancel
+						</button>
+					</div>
+				</form>
+			</section>
+
+
+
+            <div class="patient-search">
+                <label for="appointmentSearch">Search appointments</label>
+                <input
+                    type="search"
+                    id="appointmentSearch"
+                    placeholder="Search by appointment ID, patient, provider, type, or status..."
+                >
+            </div>
+
+            <p id="appointmentsStatus" class="patients-status" role="status">
+                Select Appointments to load records.
+            </p>
+
+            <div class="patients-table-wrapper">
+                <table class="appointments-table">
+                    <thead>
+                        <tr>
+                            <th>Appointment ID</th>
+                            <th>Patient</th>
+                            <th>Date &amp; Time</th>
+                            <th>Type</th>
+                            <th>Duration</th>
+                            <th>Provider</th>
+                            <th>Status</th>
+                            <th>Reason</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="appointmentsTableBody">
+                        <tr>
+                            <td colspan="9">Appointment records have not been loaded.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <p id="appointmentResultsCount" class="patient-results-count"></p>
+        </section>
+
+        <section id="appointmentDetailsView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Appointment Details</h2>
+                    <p>View the selected appointment record.</p>
+                </div>
+
+                <button type="button" id="appointmentDetailsBackButton"
+                    class="secondary-button">
+                    Back to Appointments
+                </button>
+            </div>
+
+            <p id="appointmentDetailsStatus" class="patients-status" role="status">
+                Loading appointment details...
+            </p>
+
+            <div id="appointmentDetailsContent" class="patient-details-grid"></div>
+        </section>
+
+        <section id="patientDetailsView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Patient Details</h2>
+                    <p>View the selected patient record.</p>
+                </div>
+
+                <button type="button" id="patientDetailsBackButton"
+                    class="secondary-button">
+                    Back to Patients
+                </button>
+            </div>
+
+            <p id="patientDetailsStatus" class="patients-status" role="status">
+                Loading patient details...
+            </p>
+
+            <div id="patientDetailsContent" class="patient-details-grid"></div>
+        </section>
+    `;
+
+    document.getElementById('logoutButton').addEventListener('click', signOut);
+
+    document.getElementById('assistantTab')
+        .addEventListener('click', () => switchView('assistant'));
+
+    document.getElementById('patientsTab')
+        .addEventListener('click', () => switchView('patients'));
+
+    document.getElementById('appointmentsTab')
+        .addEventListener('click', () => switchView('appointments'));
+
+    document.getElementById('refreshAppointmentsButton')
+        .addEventListener('click', loadAppointments);
+
+
+
+	document.getElementById('addAppointmentButton')
+		.addEventListener('click', async () => {
+			const section = document.getElementById('addAppointmentFormSection');
+
+			if (section.hidden) {
+				if (patients.length === 0) {
+					await loadPatients();
+				}
+
+				populateAppointmentPatients();
+				section.hidden = false;
+				document.getElementById('newAppointmentPatient').focus();
+			} else {
+				section.hidden = true;
+			}
+		});
+
+	document.getElementById('cancelAddAppointmentButton')
+		.addEventListener('click', () => {
+			document.getElementById('addAppointmentForm').reset();
+			document.getElementById('addAppointmentFormSection').hidden = true;
+			document.getElementById('addAppointmentStatus').textContent = '';
+		});
+
+	document.getElementById('addAppointmentForm')
+		.addEventListener('submit', submitNewAppointment);
+
+
+    document.getElementById('appointmentSearch')
+        .addEventListener('input', renderAppointments);
+
+    document.getElementById('newConversationButton')
+        .addEventListener('click', startNewConversation);
+
+    document.getElementById('refreshPatientsButton')
+        .addEventListener('click', loadPatients);
+
+    document.getElementById('addPatientButton')
+        .addEventListener('click', () => {
+            const section = document.getElementById('addPatientFormSection');
+            section.hidden = !section.hidden;
+
+            if (!section.hidden) {
+                document.getElementById('newPatientFirstName').focus();
+            }
+        });
+
+    document.getElementById('cancelAddPatientButton')
+        .addEventListener('click', () => {
+            document.getElementById('addPatientForm').reset();
+            document.getElementById('addPatientFormSection').hidden = true;
+            document.getElementById('addPatientStatus').textContent = '';
+        });
+
+    document.getElementById('addPatientForm')
+        .addEventListener('submit', submitNewPatient);
+
+    document.getElementById('patientDetailsBackButton')
+        .addEventListener('click', () => switchView('patients'));
+
+    document.getElementById('appointmentDetailsBackButton')
+        .addEventListener('click', () => switchView('appointments'));
+
+    document.getElementById('patientSearch')
+        .addEventListener('input', renderPatients);
+
+    const chatForm = document.getElementById('chatForm');
+    const chatInput = document.getElementById('chatInput');
+
+    chatForm.addEventListener('submit', sendMessage);
+
+    chatInput.addEventListener('input', () => {
+        document.getElementById('characterCount').textContent =
+            `${chatInput.value.length} / 2000`;
+    });
+
+    chatInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            chatForm.requestSubmit();
+        }
+    });
+}
+
+// Switch between application screens without destroying either screen.
+function switchView(view) {
+    const assistantView = document.getElementById('assistantView');
+    const patientsView = document.getElementById('patientsView');
+    const appointmentsView = document.getElementById('appointmentsView');
+    const patientDetailsView = document.getElementById('patientDetailsView');
+    const appointmentDetailsView = document.getElementById('appointmentDetailsView');
+
+    const assistantTab = document.getElementById('assistantTab');
+    const patientsTab = document.getElementById('patientsTab');
+    const appointmentsTab = document.getElementById('appointmentsTab');
+
+    assistantView.hidden = view !== 'assistant';
+    patientsView.hidden = view !== 'patients';
+    appointmentsView.hidden = view !== 'appointments';
+    patientDetailsView.hidden = view !== 'details';
+    appointmentDetailsView.hidden = view !== 'appointmentDetails';
+
+    assistantTab.classList.toggle('active', view === 'assistant');
+    patientsTab.classList.toggle(
+        'active',
+        view === 'patients' || view === 'details'
+    );
+    appointmentsTab.classList.toggle(
+        'active',
+        view === 'appointments' || view === 'appointmentDetails'
+    );
+
+    if (view === 'patients' && patients.length === 0) {
+        loadPatients();
+    }
+
+    if (view === 'appointments' && appointments.length === 0) {
+        loadAppointments();
+    }
+}
+
+// Submit a new patient using the existing protected API.
+async function submitNewPatient(event) {
+    event.preventDefault();
+
+    if (!authToken) {
+        return;
+    }
+
+    const form = document.getElementById('addPatientForm');
+    const status = document.getElementById('addPatientStatus');
+    const saveButton = document.getElementById('savePatientButton');
+
+    const patientData = {
+        first_name: form.elements.first_name.value.trim(),
+        last_name: form.elements.last_name.value.trim(),
+        date_of_birth: form.elements.date_of_birth.value,
+        gender: form.elements.gender.value.trim(),
+        email: form.elements.email.value.trim(),
+        phone: form.elements.phone.value.trim()
+    };
+
+    if (!patientData.first_name || !patientData.last_name ||
+        !patientData.date_of_birth) {
+        status.textContent = 'First name, last name, and date of birth are required.';
+        return;
+    }
+
+    saveButton.disabled = true;
+    status.textContent = 'Registering patient...';
+
+    try {
+        const response = await fetch('/api/patients', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${authToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(patientData)
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                throw new Error('Your session has expired. Please sign in again.');
+            }
+
+            if (response.status === 403) {
+                throw new Error('Your account is not authorized to register patients.');
+            }
+
+            const validationMessage = Array.isArray(data.errors)
+                ? data.errors.map(item => item.msg).join(' ')
+                : '';
+
+            throw new Error(
+                validationMessage ||
+                data.message ||
+                'Unable to register patient.'
+            );
+        }
+
+        if (!data.patient) {
+            throw new Error('Patient was created, but the response was unexpected.');
+        }
+
+        form.reset();
+        document.getElementById('addPatientFormSection').hidden = true;
+
+        await loadPatients();
+
+        document.getElementById('patientsStatus').textContent =
+            `Patient ${data.patient.patient_id} registered successfully.`;
+
+    } catch (error) {
+        status.textContent = error.message;
+
+    } finally {
+        saveButton.disabled = false;
+    }
+}
+
+// Load patients using the existing authenticated API.
+async function loadPatients() {
+    if (isLoadingPatients || !authToken) {
+        return;
+    }
+
+    isLoadingPatients = true;
+
+    const status = document.getElementById('patientsStatus');
+    const refreshButton = document.getElementById('refreshPatientsButton');
+    const tableBody = document.getElementById('patientsTableBody');
+
+    status.textContent = 'Loading patient records...';
+    refreshButton.disabled = true;
+
+    try {
+        const response = await fetch('/api/patients', {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${authToken}`
+            }
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                throw new Error('Your session is no longer valid. Please sign in again.');
+            }
+
+            if (response.status === 403) {
+                throw new Error('Your account is not authorized to view patients.');
+            }
+
+            throw new Error(data.message || 'Unable to retrieve patients.');
+        }
+
+        if (!Array.isArray(data)) {
+            throw new Error('Unexpected response from the patients API.');
+        }
+
+        patients = data;
+        renderPatients();
+
+        status.textContent = 'Patient records loaded successfully.';
+
+    } catch (error) {
+        patients = [];
+        document.getElementById('patientCount').textContent = '0';
+        document.getElementById('patientResultsCount').textContent = '';
+        tableBody.replaceChildren();
+
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 7;
+        cell.textContent = error.message;
+        row.appendChild(cell);
+        tableBody.appendChild(row);
+
+        status.textContent = 'Unable to load patient records.';
+
+    } finally {
+        isLoadingPatients = false;
+        refreshButton.disabled = false;
+    }
+}
+
+// Render the patient table safely using textContent.
+function renderPatients() {
+    const tableBody = document.getElementById('patientsTableBody');
+
+    if (!tableBody) {
+        return;
+    }
+
+    const searchTerm = document.getElementById('patientSearch')
+        .value.trim().toLowerCase();
+
+    const filteredPatients = patients.filter((patient) => {
+        const searchableText = [
+            patient.patient_id,
+            patient.first_name,
+            patient.last_name,
+            patient.email,
+            patient.phone
+        ].join(' ').toLowerCase();
+
+        return searchableText.includes(searchTerm);
+    });
+
+    document.getElementById('patientCount').textContent = patients.length;
+
+    tableBody.replaceChildren();
+
+    if (filteredPatients.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 7;
+        cell.textContent = patients.length === 0
+            ? 'No active patients are available.'
+            : 'No patients match your search.';
+        row.appendChild(cell);
+        tableBody.appendChild(row);
+    } else {
+        filteredPatients.forEach((patient) => {
+            const row = document.createElement('tr');
+            row.classList.add('patient-clickable-row');
+            row.tabIndex = 0;
+            row.setAttribute('role', 'button');
+            row.setAttribute('aria-label',
+                `View details for ${patient.first_name} ${patient.last_name}`);
+
+            row.addEventListener('click', () =>
+                showPatientDetails(patient.patient_id));
+
+            row.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    showPatientDetails(patient.patient_id);
+                }
+            });
+
+            const values = [
+                patient.patient_id,
+                patient.first_name,
+                patient.last_name,
+                formatDate(patient.date_of_birth),
+                patient.gender,
+                patient.email,
+                patient.phone
+            ];
+
+            values.forEach((value) => {
+                const cell = document.createElement('td');
+                cell.textContent = value ?? '�';
+                row.appendChild(cell);
+            });
+
+            tableBody.appendChild(row);
+        });
+    }
+
+    document.getElementById('patientResultsCount').textContent =
+        `Showing ${filteredPatients.length} of ${patients.length} patients.`;
+}
+
+
+
+
+// Populate appointment patient choices from the authorized patient list.
+function populateAppointmentPatients() {
+    const select = document.getElementById('newAppointmentPatient');
+
+    select.replaceChildren();
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Select a patient';
+    select.appendChild(placeholder);
+
+    patients.forEach((patient) => {
+        const option = document.createElement('option');
+        option.value = patient.patient_id;
+        option.textContent =
+            `${patient.first_name} ${patient.last_name} (ID: ${patient.patient_id})`;
+        select.appendChild(option);
+    });
+
+    if (patients.length === 0) {
+        placeholder.textContent = 'No authorized active patients available';
+    }
+}
+
+
+
+
+// Submit a new appointment to the protected appointments API.
+async function submitNewAppointment(event) {
+    event.preventDefault();
+
+    const form = document.getElementById('addAppointmentForm');
+    const status = document.getElementById('addAppointmentStatus');
+    const saveButton = document.getElementById('saveAppointmentButton');
+
+    if (!authToken) {
+        status.textContent = 'Your session has expired. Please sign in again.';
+        return;
+    }
+
+    const patientId = Number(
+        document.getElementById('newAppointmentPatient').value
+    );
+
+    const appointmentDate =
+        document.getElementById('newAppointmentDate').value.trim();
+
+    const appointmentType =
+        document.getElementById('newAppointmentType').value.trim();
+
+    const providerName =
+        document.getElementById('newAppointmentProvider').value.trim();
+
+    const durationValue =
+        document.getElementById('newAppointmentDuration').value.trim();
+
+    const reason =
+        document.getElementById('newAppointmentReason').value.trim();
+
+    if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+        status.textContent = 'Please select a valid patient.';
+        return;
+    }
+
+    if (!appointmentDate || !appointmentType) {
+        status.textContent = 'Please enter the appointment date and type.';
+        return;
+    }
+
+    const payload = {
+        patient_id: patientId,
+        appointment_date: appointmentDate,
+        appointment_type: appointmentType,
+        provider_name: providerName,
+        reason: reason
+    };
+
+    if (durationValue !== '') {
+        const duration = Number(durationValue);
+
+        if (!Number.isInteger(duration) || duration < 1 || duration > 1440) {
+            status.textContent = 'Duration must be between 1 and 1440 minutes.';
+            return;
+        }
+
+        payload.duration_minutes = duration;
+    }
+
+    saveButton.disabled = true;
+    status.textContent = 'Scheduling appointment...';
+
+    try {
+        const response = await fetch('/api/appointments', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+            },
+            body: JSON.stringify(payload)
+        });
+
+        let data = {};
+
+        try {
+            data = await response.json();
+        } catch {
+            data = {};
+        }
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                status.textContent = 'Your session has expired. Please sign in again.';
+            } else if (response.status === 403) {
+                status.textContent = 'You are not authorized to schedule this appointment.';
+            } else if (response.status === 409) {
+                status.textContent = 'This appointment conflicts with an existing appointment.';
+            } else {
+                status.textContent =
+                    data.error || data.message || 'Unable to schedule the appointment.';
+            }
+
+            return;
+        }
+
+        form.reset();
+
+        status.textContent =
+            `Appointment ${data.appointment?.appointment_id ?? ''} scheduled successfully.`;
+
+        await loadAppointments();
+
+    } catch (error) {
+        console.error('Appointment creation error:', error);
+        status.textContent = 'A network error occurred while scheduling the appointment.';
+    } finally {
+        saveButton.disabled = false;
+    }
+}
+
+
+
+
+// Retrieve and display one patient using the existing protected API.
+async function showPatientDetails(patientId) {
+    if (!authToken) {
+        return;
+    }
+
+    selectedPatientId = patientId;
+    switchView('details');
+
+    const status = document.getElementById('patientDetailsStatus');
+    const content = document.getElementById('patientDetailsContent');
+
+    status.textContent = 'Loading patient details...';
+    content.replaceChildren();
+
+    try {
+        const response = await fetch(
+            `/api/patients/${encodeURIComponent(patientId)}`,
+            {
+                method: 'GET',
+                headers: {
+                    'Authorization': `Bearer ${authToken}`
+                }
+            }
+        );
+
+        const data = await response.json();
+
+        if (selectedPatientId !== patientId) {
+            return;
+        }
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                throw new Error('Your session is no longer valid. Please sign in again.');
+            }
+
+            if (response.status === 403) {
+                throw new Error('You are not authorized to view this patient.');
+            }
+
+            if (response.status === 404) {
+                throw new Error('Patient not found or you do not have access.');
+            }
+
+            throw new Error(data.message || 'Unable to retrieve patient details.');
+        }
+
+        if (!data.success || !data.patient) {
+            throw new Error('Unexpected response from the patient details API.');
+        }
+
+        const patient = data.patient;
+
+        const fields = [
+            ['Patient ID', patient.patient_id],
+            ['First Name', patient.first_name],
+            ['Last Name', patient.last_name],
+            ['Date of Birth', formatDate(patient.date_of_birth)],
+            ['Gender', patient.gender],
+            ['Email', patient.email],
+            ['Phone', patient.phone]
+        ];
+
+        fields.forEach(([labelText, value]) => {
+            const card = document.createElement('div');
+            card.className = 'patient-detail-card';
+
+            const label = document.createElement('span');
+            label.className = 'patient-detail-label';
+            label.textContent = labelText;
+
+            const fieldValue = document.createElement('strong');
+            fieldValue.className = 'patient-detail-value';
+            fieldValue.textContent = value ?? '�';
+
+            card.appendChild(label);
+            card.appendChild(fieldValue);
+            content.appendChild(card);
+        });
+
+        status.textContent = 'Patient details loaded successfully.';
+
+    } catch (error) {
+        if (selectedPatientId !== patientId) {
+            return;
+        }
+
+        status.textContent = error.message;
+    }
+}
+// Retrieve and display one appointment using the existing protected API.
+async function showAppointmentDetails(appointmentId) {
+    if (!authToken) {
+        return;
+    }
+
+    selectedAppointmentId = appointmentId;
+    switchView('appointmentDetails');
+
+    const status = document.getElementById('appointmentDetailsStatus');
+    const content = document.getElementById('appointmentDetailsContent');
+
+    status.textContent = 'Loading appointment details...';
+    content.replaceChildren();
+
+    try {
+        const response = await fetch(
+            `/api/appointments/${encodeURIComponent(appointmentId)}`,
+            {
+                method: 'GET',
+                headers: {
+                    'Authorization': `Bearer ${authToken}`
+                }
+            }
+        );
+
+        let data = {};
+        try {
+            data = await response.json();
+        } catch {
+            data = {};
+        }
+
+        if (selectedAppointmentId !== appointmentId) {
+            return;
+        }
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                throw new Error('Your session is no longer valid. Please sign in again.');
+            }
+
+            if (response.status === 403) {
+                throw new Error('You are not authorized to view this appointment.');
+            }
+
+            if (response.status === 404) {
+                throw new Error('Appointment not found or you do not have access.');
+            }
+
+            throw new Error(data.message || 'Unable to retrieve appointment details.');
+        }
+
+        const appointment = data.appointment || data;
+
+        if (!appointment || appointment.appointment_id == null) {
+            throw new Error('Unexpected response from the appointment details API.');
+        }
+
+        const formatDateTime = (value) => {
+            if (!value) {
+                return '—';
+            }
+
+            const parsed = new Date(value);
+
+            return Number.isNaN(parsed.getTime())
+                ? String(value)
+                : parsed.toLocaleString();
+        };
+
+        const patientName = [
+            appointment.first_name,
+            appointment.last_name
+        ].filter(Boolean).join(' ') ||
+            (appointment.patient_id
+                ? `Patient #${appointment.patient_id}`
+                : '—');
+
+        const fields = [
+            ['Appointment ID', appointment.appointment_id],
+            ['Patient ID', appointment.patient_id],
+            ['Patient Name', patientName],
+            ['Appointment Date & Time', formatDateTime(appointment.appointment_date)],
+            ['Appointment End', formatDateTime(appointment.appointment_end)],
+            ['Appointment Type', appointment.appointment_type],
+            ['Duration', appointment.duration_minutes != null
+                ? `${appointment.duration_minutes} minutes`
+                : '—'],
+            ['Provider', appointment.provider_name],
+            ['Status', appointment.status],
+            ['Reason', appointment.reason]
+        ];
+
+        fields.forEach(([labelText, value]) => {
+            const card = document.createElement('div');
+            card.className = 'patient-detail-card';
+
+            const label = document.createElement('span');
+            label.className = 'patient-detail-label';
+            label.textContent = labelText;
+
+            const fieldValue = document.createElement('strong');
+            fieldValue.className = 'patient-detail-value';
+            fieldValue.textContent = value == null || value === ''
+                ? '—'
+                : String(value);
+
+            card.appendChild(label);
+            card.appendChild(fieldValue);
+            content.appendChild(card);
+        });
+
+        status.textContent = 'Appointment details loaded successfully.';
+
+    } catch (error) {
+        if (selectedAppointmentId !== appointmentId) {
+            return;
+        }
+
+        status.textContent = error.message;
+    }
+}
+
+// Format database date values without timezone conversion.
+function formatDate(value) {
+    if (!value) {
+        return '�';
+    }
+
+    const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+    if (!match) {
+        return String(value);
+    }
+
+    return `${match[2]}/${match[3]}/${match[1]}`;
+}
+
+// Add a chat message without inserting user or server text as HTML.
+function addChatMessage(role, message) {
+    const chatMessages = document.getElementById('chatMessages');
+
+    const welcome = chatMessages.querySelector('.chat-welcome');
+    if (welcome) {
+        welcome.remove();
+    }
+
+    const messageElement = document.createElement('div');
+    messageElement.className = `chat-message ${role}-message`;
+
+    const label = document.createElement('div');
+    label.className = 'message-label';
+    label.textContent = role === 'user' ? 'You' : 'Healthcare AI';
+
+    const content = document.createElement('div');
+    content.className = 'message-content';
+    content.textContent = message;
+
+    messageElement.appendChild(label);
+    messageElement.appendChild(content);
+    chatMessages.appendChild(messageElement);
+
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+
+    return messageElement;
+}
+
+// Display the AI response, including structured data.
+function displayAIResponse(data) {
+    const chatMessages = document.getElementById('chatMessages');
+
+    const reply = typeof data.reply === 'string'
+        ? data.reply
+        : JSON.stringify(data.reply ?? data, null, 2);
+
+    const messageElement = addChatMessage('assistant', reply);
+
+    const additionalData = { ...data };
+    delete additionalData.reply;
+
+    if (Object.keys(additionalData).length > 0) {
+        const details = document.createElement('details');
+        details.className = 'response-details';
+
+        const summary = document.createElement('summary');
+        summary.textContent = 'View returned details';
+
+        const pre = document.createElement('pre');
+        pre.textContent = JSON.stringify(additionalData, null, 2);
+
+        details.appendChild(summary);
+        details.appendChild(pre);
+        messageElement.appendChild(details);
+
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+}
+
+// Send a message to the authenticated AI endpoint.
+async function sendMessage(event) {
+    event.preventDefault();
+
+    if (isSending || !authToken) {
+        return;
+    }
+
+    const chatInput = document.getElementById('chatInput');
+    const sendButton = document.getElementById('sendButton');
+    const chatStatus = document.getElementById('chatStatus');
+
+    const message = chatInput.value.trim();
+
+    if (!message) {
+        chatStatus.textContent = 'Please enter a message.';
+        return;
+    }
+
+    if (message.length > 2000) {
+        chatStatus.textContent = 'Your message cannot exceed 2000 characters.';
+        return;
+    }
+
+    isSending = true;
+    sendButton.disabled = true;
+    sendButton.textContent = 'Sending...';
+    chatInput.disabled = true;
+    chatStatus.textContent = 'Healthcare AI is processing your message...';
+
+    addChatMessage('user', message);
+
+    chatInput.value = '';
+    document.getElementById('characterCount').textContent = '0 / 2000';
+
+    try {
+        const response = await fetch('/api/ai/chat', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+            },
+            body: JSON.stringify({
+                message,
+                conversation_id: conversationId
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.reply || data.error || data.message ||
+                'Unable to process your message.'
+            );
+        }
+
+        displayAIResponse(data);
+        chatStatus.textContent = 'Ready';
+
+    } catch (error) {
+        addChatMessage('assistant', `Error: ${error.message}`);
+        chatStatus.textContent = 'There was a problem processing your request.';
+    } finally {
+        isSending = false;
+
+        if (document.getElementById('sendButton')) {
+            sendButton.disabled = false;
+            sendButton.textContent = 'Send';
+            chatInput.disabled = false;
+            chatInput.focus();
+        }
+    }
+}
+
+// Start a separate conversation with a fresh conversation ID.
+function startNewConversation() {
+    if (isSending) {
+        return;
+    }
+
+    conversationId = createConversationId();
+
+    const chatMessages = document.getElementById('chatMessages');
+
+    chatMessages.innerHTML = `
+        <div class="chat-welcome">
+            <h3>New conversation started</h3>
+            <p>Ask a new question to begin.</p>
+        </div>
+    `;
+
+    document.getElementById('chatStatus').textContent =
+        'New conversation ready.';
+    document.getElementById('chatInput').focus();
+}
+
+// Load appointments using the existing authenticated API.
+async function loadAppointments() {
+    if (isLoadingAppointments || !authToken) {
+        return;
+    }
+
+    isLoadingAppointments = true;
+
+    const status = document.getElementById('appointmentsStatus');
+    const refreshButton = document.getElementById('refreshAppointmentsButton');
+    const tableBody = document.getElementById('appointmentsTableBody');
+
+    status.textContent = 'Loading appointment records...';
+    refreshButton.disabled = true;
+
+    try {
+        const response = await fetch('/api/appointments', {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${authToken}`
+            }
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                throw new Error('Your session is no longer valid. Please sign in again.');
+            }
+
+            if (response.status === 403) {
+                throw new Error('Your account is not authorized to view appointments.');
+            }
+
+            throw new Error(data.message || 'Unable to retrieve appointments.');
+        }
+
+        if (!Array.isArray(data)) {
+            throw new Error('Unexpected response from the appointments API.');
+        }
+
+        appointments = data;
+        renderAppointments();
+
+        status.textContent = 'Appointment records loaded successfully.';
+
+    } catch (error) {
+        appointments = [];
+        document.getElementById('appointmentResultsCount').textContent = '';
+        tableBody.replaceChildren();
+
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 9;
+        cell.textContent = error.message;
+        row.appendChild(cell);
+        tableBody.appendChild(row);
+
+        status.textContent = 'Unable to load appointment records.';
+
+    } finally {
+        isLoadingAppointments = false;
+        refreshButton.disabled = false;
+    }
+}
+
+// Render appointments safely using textContent.
+function renderAppointments() {
+    const tableBody = document.getElementById('appointmentsTableBody');
+
+    if (!tableBody) {
+        return;
+    }
+
+    const searchTerm = document.getElementById('appointmentSearch')
+        .value.trim().toLowerCase();
+
+    const filteredAppointments = appointments.filter((appointment) => {
+        const searchableText = [
+            appointment.appointment_id,
+            appointment.patient_id,
+            appointment.first_name,
+            appointment.last_name,
+            appointment.appointment_type,
+            appointment.provider_name,
+            appointment.status,
+            appointment.reason,
+            appointment.appointment_date
+        ].join(' ').toLowerCase();
+
+        return searchableText.includes(searchTerm);
+    });
+
+    tableBody.replaceChildren();
+
+    if (filteredAppointments.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 9;
+        cell.textContent = appointments.length === 0
+            ? 'No appointments are available.'
+            : 'No appointments match your search.';
+        row.appendChild(cell);
+        tableBody.appendChild(row);
+    } else {
+        filteredAppointments.forEach((appointment) => {
+            const row = document.createElement('tr');
+
+            let dateTime = appointment.appointment_date || '';
+
+            if (dateTime) {
+                const parsedDate = new Date(dateTime);
+
+                if (!Number.isNaN(parsedDate.getTime())) {
+                    dateTime = parsedDate.toLocaleString();
+                }
+            }
+
+            const patientName = [
+                appointment.first_name,
+                appointment.last_name
+            ].filter(Boolean).join(' ') ||
+                (appointment.patient_id
+                    ? `Patient #${appointment.patient_id}`
+                    : '—');
+
+            const values = [
+                appointment.appointment_id,
+                patientName,
+                dateTime || '—',
+                appointment.appointment_type,
+                appointment.duration_minutes != null
+                    ? `${appointment.duration_minutes} min`
+                    : '—',
+                appointment.provider_name,
+                appointment.status,
+                appointment.reason
+            ];
+
+            values.forEach((value) => {
+                const cell = document.createElement('td');
+                cell.textContent = value == null || value === ''
+                    ? '—'
+                    : String(value);
+                row.appendChild(cell);
+            });
+
+            const actionCell = document.createElement('td');
+            const detailsButton = document.createElement('button');
+            detailsButton.type = 'button';
+            detailsButton.className = 'secondary-button';
+            detailsButton.textContent = 'View Details';
+            detailsButton.addEventListener('click', () => {
+                showAppointmentDetails(appointment.appointment_id);
+            });
+            actionCell.appendChild(detailsButton);
+            row.appendChild(actionCell);
+
+            tableBody.appendChild(row);
+        });
+    }
+
+    document.getElementById('appointmentResultsCount').textContent =
+        `Showing ${filteredAppointments.length} of ${appointments.length} appointments.`;
+}
+
+// Sign out and discard in-memory authentication and conversation data.
+function signOut() {
+    authToken = null;
+    currentUser = null;
+    conversationId = null;
+    patients = [];
+    appointments = [];
+    isSending = false;
+    isLoadingPatients = false;
+
+    window.location.reload();
+}
+

@@ -1,0 +1,11072 @@
+// Nest steps in below script
+// node server.js
+// http://localhost:3000/api/ai/chat
+// http://localhost:3000/auth/login
+/////////////////////////////////////////////
+
+
+// node --check server.js
+// npm start
+
+
+require('dotenv').config();
+
+const express = require('express');
+const { Pool } = require('pg');
+
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
+const { body, param, validationResult } = require('express-validator');
+
+
+const app = express();
+app.use(express.json());
+
+// Serve the Healthcare AI web application
+app.use(express.static(require('path').join(__dirname, 'public')));
+
+
+// ==========================================
+// AI APPOINTMENT CREATION - PENDING CONFIRMATIONS
+// ==========================================
+const pendingAppointmentConfirmations = new Map();
+
+
+// ==========================================
+// AI APPOINTMENT CANCELLATION - PENDING CONFIRMATIONS
+// ==========================================
+const pendingAppointmentCancellations = new Map();
+
+
+// ==========================================
+// AI APPOINTMENT RESCHEDULING - PENDING CONFIRMATIONS
+// ==========================================
+const pendingAppointmentReschedulings = new Map();
+
+
+
+// ==========================================
+// AI APPOINTMENT STATUS UPDATE - PENDING CONFIRMATIONS
+// ==========================================
+const pendingAppointmentStatusUpdates = new Map();
+
+
+
+// ==========================================
+// AI AGENT - CONVERSATION HISTORY
+// ==========================================
+
+// ==========================================
+// AI AGENT - CONVERSATION HISTORY HELPERS
+// ==========================================
+
+const AI_CONVERSATION_TIMEOUT_MS = 15 * 60 * 1000;
+const AI_CONVERSATION_MAX_MESSAGES = 12;
+
+// Retrieve previous conversation messages from PostgreSQL
+async function getAIConversationContents(userId, conversationId) {
+    if (!conversationId) {
+        return [];
+    }
+
+    const result = await pool.query(
+        `SELECT
+            contents,
+            (
+                updated_at >= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+            ) AS is_active
+         FROM ai_conversation_history
+         WHERE user_id = $1
+           AND conversation_id = $2`,
+        [userId, conversationId]
+    );
+
+    if (result.rows.length === 0) {
+        return [];
+    }
+
+    const conversation = result.rows[0];
+
+    // Expire inactive conversations
+    if (!conversation.is_active) {
+        await pool.query(
+            `DELETE FROM ai_conversation_history
+             WHERE user_id = $1
+               AND conversation_id = $2`,
+            [userId, conversationId]
+        );
+
+        return [];
+    }
+
+    // Update activity timestamp
+    await pool.query(
+        `UPDATE ai_conversation_history
+         SET updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1
+           AND conversation_id = $2`,
+        [userId, conversationId]
+    );
+
+    return Array.isArray(conversation.contents)
+        ? conversation.contents
+        : [];
+}
+
+
+// Save the latest user message and assistant response
+async function saveAIConversationTurn(
+    userId,
+    conversationId,
+    userMessage,
+    assistantReply
+) {
+    if (!conversationId) {
+        return;
+    }
+
+    // Retrieve existing conversation
+    const result = await pool.query(
+        `SELECT
+            contents,
+            (
+                updated_at >= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+            ) AS is_active
+         FROM ai_conversation_history
+         WHERE user_id = $1
+           AND conversation_id = $2`,
+        [userId, conversationId]
+    );
+
+    let contents = [];
+
+    if (
+        result.rows.length > 0 &&
+        result.rows[0].is_active &&
+        Array.isArray(result.rows[0].contents)
+    ) {
+        contents = result.rows[0].contents;
+    }
+
+    contents.push(
+        {
+            role: 'user',
+            parts: [{ text: userMessage }]
+        },
+        {
+            role: 'model',
+            parts: [{ text: assistantReply }]
+        }
+    );
+
+    // Keep only the most recent 6 exchanges
+    contents = contents.slice(-AI_CONVERSATION_MAX_MESSAGES);
+
+    await pool.query(
+        `INSERT INTO ai_conversation_history (
+            user_id,
+            conversation_id,
+            contents,
+            created_at,
+            updated_at
+        )
+        VALUES ($1, $2, $3::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT (user_id, conversation_id)
+        DO UPDATE SET
+            contents = EXCLUDED.contents,
+            updated_at = CURRENT_TIMESTAMP`,
+        [userId, conversationId, JSON.stringify(contents)]
+    );
+
+    console.log('[AI HISTORY SAVE]', {
+        conversationKey: `${userId}:${conversationId}`,
+        messageCount: contents.length
+    });
+}
+
+
+// Retrieve the most recent active patient from conversation history
+async function getLastPatientFromAIConversation(userId, conversationId) {
+    if (!conversationId) {
+        return null;
+    }
+
+    const contents = await getAIConversationContents(
+        userId,
+        conversationId
+    );
+
+    console.log('[AI HISTORY READ]', {
+        conversationKey: `${userId}:${conversationId}`,
+        found: contents.length > 0,
+        messageCount: contents.length
+    });
+
+    // Search previous assistant responses, newest first
+    for (let i = contents.length - 1; i >= 0; i--) {
+        const item = contents[i];
+
+        if (item.role !== 'model' || !item.parts?.[0]?.text) {
+            continue;
+        }
+
+        try {
+            const response = JSON.parse(item.parts[0].text);
+
+            console.log('[AI HISTORY PATIENT CHECK]', {
+                hasPatient: Boolean(response.patient),
+                hasPatientId: Number.isInteger(
+                    Number(response.patient?.patient_id)
+                ),
+                isActive: response.patient?.is_active === true
+            });
+
+            if (
+                response.patient &&
+                Number.isInteger(Number(response.patient.patient_id)) &&
+                response.patient.is_active === true
+            ) {
+                return response.patient;
+            }
+        } catch (error) {
+            // Ignore assistant responses that are not JSON
+        }
+    }
+
+    return null;
+}
+
+// ==========================================
+
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+
+
+const pool = new Pool({
+    host: process.env.DB_HOST,
+    port: process.env.DB_PORT,
+    database: process.env.DB_NAME,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD
+});
+
+
+
+
+// ==========================================
+// AI CONVERSATION HISTORY AUTOMATIC CLEANUP
+// ==========================================
+
+const AI_CONVERSATION_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+
+
+
+
+async function cleanupExpiredAIConversations() {
+    try {
+        const result = await pool.query(
+            `DELETE FROM ai_conversation_history
+             WHERE updated_at < CURRENT_TIMESTAMP - INTERVAL '15 minutes'`
+        );
+
+        if (result.rowCount > 0) {
+            console.log('[AI HISTORY CLEANUP]', {
+                deletedCount: result.rowCount
+            });
+        }
+    } catch (error) {
+        console.error('[AI HISTORY CLEANUP ERROR]', error.message);
+    }
+
+    // Automatically remove expired pending appointment sessions
+    const now = Date.now();
+    const inactivityLimit = AI_CONVERSATION_TIMEOUT_MS;
+
+    const pendingMaps = [
+        ['BOOKING', pendingAppointmentConfirmations],
+        ['CANCELLATION', pendingAppointmentCancellations],
+        ['RESCHEDULING', pendingAppointmentReschedulings],
+        ['STATUS_UPDATE', pendingAppointmentStatusUpdates]
+    ];
+
+    for (const [sessionType, pendingMap] of pendingMaps) {
+        let deletedCount = 0;
+
+        for (const [userId, session] of pendingMap.entries()) {
+            const lastActivity = session.last_activity_at;
+
+            if (
+                typeof lastActivity === 'number' &&
+                now - lastActivity > inactivityLimit
+            ) {
+                pendingMap.delete(userId);
+                deletedCount++;
+            }
+        }
+
+        if (deletedCount > 0) {
+            console.log('[AI PENDING SESSION CLEANUP]', {
+                sessionType,
+                deletedCount
+            });
+        }
+    }
+}
+
+
+
+
+// Run once at startup, then every five minutes
+cleanupExpiredAIConversations();
+
+setInterval(
+    cleanupExpiredAIConversations,
+    AI_CONVERSATION_CLEANUP_INTERVAL_MS
+);
+
+// ==========================================
+
+
+
+
+// ==========================================
+// SHARED APPOINTMENT CREATION
+// ==========================================
+
+async function createAppointmentRecord({
+    patient_id,
+    appointment_date,
+    appointment_type,
+    provider_name,
+    status = 'SCHEDULED',
+    reason,
+    duration_minutes
+}) {
+
+    // Validate patient ID
+    if (
+        patient_id === undefined ||
+        patient_id === null ||
+        patient_id === ''
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'patient_id is required' }
+        };
+    }
+
+    const patientId = Number(patient_id);
+
+    if (
+        !Number.isSafeInteger(patientId) ||
+        patientId <= 0 ||
+        patientId > 2147483647
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'Invalid patient ID' }
+        };
+    }
+
+    // Validate appointment date
+    const dateError = validateAppointmentDate(appointment_date);
+
+    if (dateError) {
+        return {
+            statusCode: 400,
+            body: { error: dateError }
+        };
+    }
+
+    // Validate appointment status
+    const statusResult = validateAppointmentStatus(status);
+
+    if (statusResult.error) {
+        return {
+            statusCode: 400,
+            body: {
+                error: statusResult.error,
+                allowedStatuses: statusResult.allowedStatuses
+            }
+        };
+    }
+
+    // Validate text fields
+    const textError = validateAppointmentTextFields({
+        appointment_type,
+        provider_name,
+        reason
+    });
+
+    if (textError) {
+        return {
+            statusCode: 400,
+            body: { error: textError }
+        };
+    }
+
+    // Determine and validate duration
+    const appointmentDuration =
+        duration_minutes ?? getDefaultAppointmentDuration(appointment_type);
+
+    if (
+        !Number.isInteger(appointmentDuration) ||
+        appointmentDuration < 1 ||
+        appointmentDuration > 1440
+    ) {
+        return {
+            statusCode: 400,
+            body: {
+                error: 'Duration must be a whole number between 1 and 1440 minutes'
+            }
+        };
+    }
+
+    try {
+
+        const result = await pool.query(
+            `INSERT INTO appointments
+                (
+                    patient_id,
+                    appointment_date,
+                    appointment_type,
+                    duration_minutes,
+                    provider_name,
+                    status,
+                    reason
+                )
+             SELECT
+                    patient_id,
+                    $2,
+                    $3,
+                    $4,
+                    $5,
+                    $6,
+                    $7
+             FROM patients
+             WHERE patient_id = $1
+             AND is_active = TRUE
+             RETURNING *`,
+            [
+                patientId,
+                appointment_date,
+                appointment_type,
+                appointmentDuration,
+                provider_name,
+                statusResult.value,
+                reason
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return {
+                statusCode: 404,
+                body: { error: 'Active patient not found' }
+            };
+        }
+
+        return {
+            statusCode: 201,
+            body: {
+                message: 'Appointment created successfully',
+                appointment: result.rows[0]
+            }
+        };
+
+    } catch (error) {
+
+        if (error.code === '23P01') {
+            return {
+                statusCode: 409,
+                body: {
+                    error: 'Appointment conflicts with an existing appointment'
+                }
+            };
+        }
+
+        console.error('Shared appointment creation error:', error);
+
+        return {
+            statusCode: 500,
+            body: {
+                error: 'Appointment creation failed'
+            }
+        };
+    }
+}
+
+
+
+
+// ==========================================
+// SHARED APPOINTMENT RESCHEDULING
+// ==========================================
+
+async function rescheduleAppointmentRecord({
+    appointment_id,
+    appointment_date
+}) {
+
+    // Validate appointment ID
+    const appointmentId = Number(appointment_id);
+
+    if (
+        !Number.isSafeInteger(appointmentId) ||
+        appointmentId <= 0 ||
+        appointmentId > 2147483647
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'Invalid appointment ID' }
+        };
+    }
+
+    // Validate appointment date
+    if (
+        typeof appointment_date !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(appointment_date)
+    ) {
+        return {
+            statusCode: 400,
+            body: {
+                error: 'Appointment date and time must use YYYY-MM-DD HH:MM or YYYY-MM-DDTHH:MM format'
+            }
+        };
+    }
+
+    const dateError = validateAppointmentDate(appointment_date);
+
+    if (dateError) {
+        return {
+            statusCode: 400,
+            body: { error: dateError }
+        };
+    }
+
+    try {
+
+        const result = await pool.query(
+            `UPDATE appointments AS a
+             SET appointment_date = $1::timestamp
+             WHERE a.appointment_id = $2
+             AND a.status IN ('SCHEDULED', 'CONFIRMED')
+             AND EXISTS (
+                 SELECT 1
+                 FROM patients p
+                 WHERE p.patient_id = a.patient_id
+                 AND p.is_active = TRUE
+             )
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM appointments existing
+                 WHERE existing.patient_id = a.patient_id
+                 AND LOWER(TRIM(existing.provider_name)) =
+                     LOWER(TRIM(a.provider_name))
+                 AND existing.appointment_date = $1::timestamp
+                 AND existing.status <> 'CANCELLED'
+                 AND existing.appointment_id <> a.appointment_id
+             )
+             RETURNING *`,
+            [
+                appointment_date.replace('T', ' '),
+                appointmentId
+            ]
+        );
+
+        if (result.rows.length === 0) {
+
+            const existingAppointment = await pool.query(
+                `SELECT a.status
+                 FROM appointments a
+                 JOIN patients p
+                   ON p.patient_id = a.patient_id
+                 WHERE a.appointment_id = $1
+                 AND p.is_active = TRUE`,
+                [appointmentId]
+            );
+
+            if (existingAppointment.rows.length === 0) {
+                return {
+                    statusCode: 404,
+                    body: { error: 'Active appointment not found' }
+                };
+            }
+
+            return {
+                statusCode: 409,
+                body: {
+                    error: 'Appointment cannot be rescheduled',
+                    message: `Appointment status is ${existingAppointment.rows[0].status}, or another appointment already exists at that date and time`
+                }
+            };
+        }
+
+        return {
+            statusCode: 200,
+            body: {
+                message: 'Appointment rescheduled successfully',
+                appointment: result.rows[0]
+            }
+        };
+
+    } catch (error) {
+
+        if (error.code === '23P01') {
+            return {
+                statusCode: 409,
+                body: {
+                    error: 'Appointment conflicts with an existing appointment'
+                }
+            };
+        }
+
+        console.error('Shared appointment rescheduling error:', error);
+
+        return {
+            statusCode: 500,
+            body: {
+                error: 'Appointment rescheduling failed'
+            }
+        };
+    }
+}
+
+
+
+
+
+// ==========================================
+// SHARED APPOINTMENT CANCELLATION
+// ==========================================
+
+async function cancelAppointmentRecord({ appointment_id }) {
+
+    // Validate appointment ID
+    const appointmentId = Number(appointment_id);
+
+    if (
+        !Number.isSafeInteger(appointmentId) ||
+        appointmentId <= 0 ||
+        appointmentId > 2147483647
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'Invalid appointment ID' }
+        };
+    }
+
+    try {
+
+        const result = await pool.query(
+            `UPDATE appointments
+             SET status = 'CANCELLED'
+             WHERE appointment_id = $1
+             AND status IN ('SCHEDULED', 'CONFIRMED')
+             AND EXISTS (
+                 SELECT 1
+                 FROM patients p
+                 WHERE p.patient_id = appointments.patient_id
+                 AND p.is_active = TRUE
+             )
+             RETURNING *`,
+            [appointmentId]
+        );
+
+        if (result.rows.length === 0) {
+
+            const existingAppointment = await pool.query(
+                `SELECT a.status
+                 FROM appointments a
+                 JOIN patients p
+                   ON p.patient_id = a.patient_id
+                 WHERE a.appointment_id = $1
+                 AND p.is_active = TRUE`,
+                [appointmentId]
+            );
+
+            if (existingAppointment.rows.length === 0) {
+                return {
+                    statusCode: 404,
+                    body: { error: 'Appointment not found' }
+                };
+            }
+
+            return {
+                statusCode: 409,
+                body: {
+                    error: 'Appointment cannot be cancelled',
+                    message: `This appointment has status ${existingAppointment.rows[0].status} and cannot be cancelled`
+                }
+            };
+        }
+
+        return {
+            statusCode: 200,
+            body: {
+                message: 'Appointment cancelled successfully',
+                appointment: result.rows[0]
+            }
+        };
+
+    } catch (error) {
+
+        console.error('Shared appointment cancellation error:', error);
+
+        return {
+            statusCode: 500,
+            body: {
+                error: 'Appointment cancellation failed'
+            }
+        };
+    }
+}
+
+
+
+
+
+// ==========================================
+// SHARED APPOINTMENT STATUS UPDATE
+// ==========================================
+
+async function updateAppointmentStatusRecord({
+    appointment_id,
+    status
+}) {
+
+    // Validate appointment ID
+    const appointmentId = Number(appointment_id);
+
+    if (
+        !Number.isSafeInteger(appointmentId) ||
+        appointmentId <= 0 ||
+        appointmentId > 2147483647
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'Invalid appointment ID' }
+        };
+    }
+
+    // Validate requested status
+    const statusResult = validateAppointmentStatus(status, null);
+
+    if (statusResult.error || statusResult.value === 'CANCELLED') {
+        return {
+            statusCode: 400,
+            body: {
+                error: 'Invalid status. Allowed values: CONFIRMED, COMPLETED, NO_SHOW'
+            }
+        };
+    }
+
+    const newStatus = statusResult.value;
+
+    try {
+
+        const result = await pool.query(
+            `UPDATE appointments
+             SET status = $1
+             WHERE appointment_id = $2
+             AND (
+                 (status = 'SCHEDULED'
+                    AND $1 IN ('CONFIRMED', 'COMPLETED', 'NO_SHOW'))
+                 OR
+                 (status = 'CONFIRMED'
+                    AND $1 IN ('COMPLETED', 'NO_SHOW'))
+             )
+             AND EXISTS (
+                 SELECT 1
+                 FROM patients p
+                 WHERE p.patient_id = appointments.patient_id
+                 AND p.is_active = TRUE
+             )
+             RETURNING *`,
+            [newStatus, appointmentId]
+        );
+
+        if (result.rows.length === 0) {
+
+            const existingAppointment = await pool.query(
+                `SELECT a.status
+                 FROM appointments a
+                 JOIN patients p
+                   ON p.patient_id = a.patient_id
+                 WHERE a.appointment_id = $1
+                 AND p.is_active = TRUE`,
+                [appointmentId]
+            );
+
+            if (existingAppointment.rows.length === 0) {
+                return {
+                    statusCode: 404,
+                    body: { error: 'Appointment not found' }
+                };
+            }
+
+            const currentStatus = existingAppointment.rows[0].status;
+
+            if (['COMPLETED', 'NO_SHOW', 'CANCELLED'].includes(currentStatus)) {
+                return {
+                    statusCode: 409,
+                    body: {
+                        error: 'Appointment cannot be modified',
+                        message: `This appointment has status ${currentStatus} and cannot be modified`
+                    }
+                };
+            }
+
+            return {
+                statusCode: 409,
+                body: {
+                    error: 'Invalid appointment status transition',
+                    message: `Cannot change appointment status from ${currentStatus} to ${newStatus}`
+                }
+            };
+        }
+
+        return {
+            statusCode: 200,
+            body: {
+                message: 'Appointment status updated successfully',
+                appointment: result.rows[0]
+            }
+        };
+
+    } catch (error) {
+
+        if (error.code === '23P01') {
+            return {
+                statusCode: 409,
+                body: {
+                    error: 'Appointment conflicts with an existing appointment'
+                }
+            };
+        }
+
+        console.error('Shared appointment status update error:', error);
+
+        return {
+            statusCode: 500,
+            body: {
+                error: 'Unable to update appointment status'
+            }
+        };
+    }
+}
+
+
+
+
+// ==========================================
+// AUTH API 1 - USER REGISTRATION
+// ==========================================
+
+app.post('/auth/register', async (req, res) => {
+    try {
+        const { full_name, email, password } = req.body;
+
+        if (
+            typeof full_name !== 'string' ||
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            !full_name.trim() ||
+            !email.trim() ||
+            password.length < 8
+        ) {
+            return res.status(400).json({
+                message: 'Name, valid email and password of at least 8 characters are required'
+            });
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+            return res.status(400).json({
+                message: 'Invalid email address'
+            });
+        }
+
+        // Check whether email already exists
+        const existingUser = await pool.query(
+            'SELECT user_id FROM app_users WHERE LOWER(email) = $1',
+            [normalizedEmail]
+        );
+
+        if (existingUser.rows.length > 0) {
+            return res.status(409).json({
+                message: 'Email already registered'
+            });
+        }
+
+        // Hash password
+        const passwordHash = await bcrypt.hash(password, 12);
+
+        // Create user
+        // Role defaults to patient. Public registration
+        // cannot choose an administrator or staff role.
+        const result = await pool.query(
+            `INSERT INTO app_users
+             (full_name, email, password_hash)
+             VALUES ($1, $2, $3)
+             RETURNING user_id, full_name, email, role, is_active, created_at`,
+            [full_name.trim(), normalizedEmail, passwordHash]
+        );
+
+        res.status(201).json({
+            message: 'User registered successfully',
+            user: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error('Registration error:', error);
+
+        if (error.code === '23505') {
+            return res.status(409).json({
+                message: 'Email already registered'
+            });
+        }
+
+        res.status(500).json({
+            message: 'User registration failed'
+        });
+    }
+});
+
+
+// ==========================================
+// AUTH API 2 - USER LOGIN
+// ==========================================
+
+app.post('/auth/login', async (req, res) => {
+    try {
+        const { email, password } = req.body;
+
+        if (
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            !email.trim() ||
+            !password
+        ) {
+            return res.status(400).json({
+                message: 'Email and password are required'
+            });
+        }
+
+        if (!process.env.JWT_SECRET) {
+            console.error('JWT_SECRET is not configured');
+
+            return res.status(500).json({
+                message: 'Authentication service is not configured'
+            });
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+
+        // Find active user
+        const result = await pool.query(
+            `SELECT user_id, full_name, email, password_hash, role
+             FROM app_users
+             WHERE LOWER(email) = $1
+             AND is_active = TRUE`,
+            [normalizedEmail]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(401).json({
+                message: 'Invalid email or password'
+            });
+        }
+
+        const user = result.rows[0];
+
+        // Verify password
+        const passwordMatch = await bcrypt.compare(
+            password,
+            user.password_hash
+        );
+
+        if (!passwordMatch) {
+            return res.status(401).json({
+                message: 'Invalid email or password'
+            });
+        }
+
+        // Generate JWT token
+        const token = jwt.sign(
+            {
+                user_id: user.user_id,
+                role: user.role
+            },
+            process.env.JWT_SECRET,
+            {
+                expiresIn: '8h'
+            }
+        );
+
+        res.status(200).json({
+            message: 'Login successful',
+            token: token,
+            user: {
+                user_id: user.user_id,
+                full_name: user.full_name,
+                email: user.email,
+                role: user.role
+            }
+        });
+
+    } catch (error) {
+        console.error('Login error:', error);
+
+        res.status(500).json({
+            message: 'Login failed'
+        });
+    }
+});
+
+
+
+// ==========================================
+// JWT AUTHENTICATION MIDDLEWARE
+// ==========================================
+
+
+async function authenticateToken(req, res, next) {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+
+    if (!token) {
+        return res.status(401).json({
+            message: 'Access denied. Authentication token required.'
+        });
+    }
+
+    if (!process.env.JWT_SECRET) {
+        return res.status(500).json({
+            message: 'JWT configuration error.'
+        });
+    }
+
+    try {
+        // Verify JWT signature and expiration
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+        // Retrieve current user information from PostgreSQL
+        const result = await pool.query(
+            `SELECT user_id, full_name, email, role, patient_id, is_active
+             FROM app_users
+             WHERE user_id = $1`,
+            [decoded.user_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(401).json({
+                message: 'User account not found.'
+            });
+        }
+
+        const user = result.rows[0];
+
+        if (!user.is_active) {
+            return res.status(403).json({
+                message: 'User account is inactive.'
+            });
+        }
+
+        // Attach current database information to request
+        req.user = {
+            user_id: user.user_id,
+            full_name: user.full_name,
+            email: user.email,
+            role: user.role,
+            patient_id: user.patient_id
+        };
+
+        next();
+
+    } catch (error) {
+        if (error.name === 'JsonWebTokenError' ||
+            error.name === 'TokenExpiredError' ||
+            error.name === 'NotBeforeError') {
+            return res.status(403).json({
+                message: 'Invalid or expired authentication token.'
+            });
+        }
+
+        console.error('Authentication error:', error);
+
+        return res.status(500).json({
+            message: 'Authentication failed.'
+        });
+    }
+}
+
+
+
+ // ==========================================
+ // ROLE-BASED AUTHORIZATION MIDDLEWARE
+ // ==========================================
+
+function authorizeRoles(...allowedRoles) {
+
+    return (req, res, next) => {
+
+        // User must already be authenticated
+        if (!req.user) {
+            return res.status(401).json({
+                message: 'Authentication required'
+            });
+        }
+
+        // Check whether user's role is permitted
+        if (!allowedRoles.includes(req.user.role)) {
+            return res.status(403).json({
+                message: 'Access denied. You do not have permission.'
+            });
+        }
+
+        next();
+    };
+}
+
+
+
+
+
+
+// ==========================================
+// SHARED PATIENT LOOKUP BY ID
+// ==========================================
+
+async function getPatientById(patientId) {
+
+    const id = Number(patientId);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new Error('Invalid patient ID');
+    }
+
+    const result = await pool.query(
+        `SELECT *
+         FROM patients
+         WHERE patient_id = $1
+         AND is_active = TRUE`,
+        [id]
+    );
+
+    if (result.rows.length === 0) {
+        return null;
+    }
+
+    return result.rows[0];
+}
+
+
+
+
+
+
+async function hasPatientAccess(user, patientId) {
+
+    const id = Number(patientId);
+    const userId = Number(user?.user_id);
+    const role = user?.role;
+
+    if (
+        !Number.isSafeInteger(id) || id <= 0 ||
+        !Number.isSafeInteger(userId) || userId <= 0
+    ) {
+        return false;
+    }
+
+    if (!['admin', 'doctor', 'nurse'].includes(role)) {
+        return false;
+    }
+
+    const result = await pool.query(
+        `SELECT EXISTS (
+            SELECT 1
+            FROM patients p
+            WHERE p.patient_id = $1
+              AND p.is_active = TRUE
+              AND (
+                  $2 = 'admin'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM patient_user_assignments a
+                      WHERE a.patient_id = p.patient_id
+                        AND a.user_id = $3
+                        AND a.assignment_role = $2
+                        AND a.is_active = TRUE
+                  )
+              )
+        ) AS has_access`,
+        [id, role, userId]
+    );
+
+    return result.rows[0].has_access;
+}
+
+
+
+
+
+// ==========================================
+// AI AGENT - PATIENT LOOKUP BY NAME
+// ==========================================
+
+async function getPatientByNameForAI(firstName, lastName) {
+
+    if (
+        typeof firstName !== 'string' ||
+        typeof lastName !== 'string' ||
+        !firstName.trim() ||
+        !lastName.trim()
+    ) {
+        throw new Error('First name and last name are required');
+    }
+
+    const result = await pool.query(
+        `SELECT
+            patient_id,
+            first_name,
+            last_name,
+            date_of_birth,
+            gender,
+            email,
+            phone,
+            is_active
+         FROM patients
+         WHERE LOWER(first_name) = LOWER($1)
+         AND LOWER(last_name) = LOWER($2)
+         AND is_active = TRUE
+         ORDER BY patient_id`,
+        [firstName.trim(), lastName.trim()]
+    );
+
+    return result.rows;
+}
+
+
+
+// ==========================================
+// AI AGENT - PATIENT LOOKUP BY EMAIL
+// ==========================================
+
+async function getPatientByEmailForAI(email) {
+
+    if (typeof email !== 'string' || !email.trim()) {
+        throw new Error('Email is required');
+    }
+
+    const result = await pool.query(
+        `SELECT
+            patient_id,
+            first_name,
+            last_name,
+            date_of_birth,
+            gender,
+            email,
+            phone,
+            is_active
+         FROM patients
+         WHERE LOWER(email) = LOWER($1)
+         AND is_active = TRUE
+         ORDER BY patient_id`,
+        [email.trim()]
+    );
+
+    return result.rows;
+}
+
+
+// ==========================================
+// AI AGENT - PATIENT LOOKUP BY PHONE
+// ==========================================
+
+async function getPatientByPhoneForAI(phone) {
+
+    if (typeof phone !== 'string' || !phone.trim()) {
+        throw new Error('Phone number is required');
+    }
+
+    const result = await pool.query(
+        `SELECT
+            patient_id,
+            first_name,
+            last_name,
+            date_of_birth,
+            gender,
+            email,
+            phone,
+            is_active
+         FROM patients
+         WHERE regexp_replace(phone, '[^0-9]', '', 'g') =
+               regexp_replace($1, '[^0-9]', '', 'g')
+         AND is_active = TRUE
+         ORDER BY patient_id`,
+        [phone.trim()]
+    );
+
+    return result.rows;
+}
+
+
+
+
+
+// ==========================================
+// AI AGENT - PATIENT LOOKUP BY DATE OF BIRTH
+// ==========================================
+
+async function getPatientByDOBForAI(dob) {
+
+    if (
+        typeof dob !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(dob)
+    ) {
+        throw new Error('Date of birth must use YYYY-MM-DD format');
+    }
+
+    const [year, month, day] = dob.split('-').map(Number);
+
+    const date = new Date(Date.UTC(year, month - 1, day));
+
+    if (
+        date.getUTCFullYear() !== year ||
+        date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day
+    ) {
+        throw new Error('Invalid date of birth');
+    }
+
+    const result = await pool.query(
+        `SELECT
+            patient_id,
+            first_name,
+            last_name,
+            date_of_birth,
+            gender,
+            email,
+            phone,
+            is_active
+         FROM patients
+         WHERE date_of_birth::date = $1::date
+         AND is_active = TRUE
+         ORDER BY patient_id`,
+        [dob]
+    );
+
+    return result.rows;
+}
+
+
+
+
+
+function getAppointmentDateRange(period) {
+
+    const now = new Date();
+
+    // Handle an exact date in YYYY-MM-DD format
+    const exactDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+        String(period || '').trim()
+    );
+
+    if (exactDateMatch) {
+        const year = Number(exactDateMatch[1]);
+        const month = Number(exactDateMatch[2]);
+        const day = Number(exactDateMatch[3]);
+
+        const exactStart = new Date(year, month - 1, day);
+
+        // Validate the calendar date
+        if (
+            exactStart.getFullYear() !== year ||
+            exactStart.getMonth() !== month - 1 ||
+            exactStart.getDate() !== day
+        ) {
+            return null;
+        }
+
+        const exactEnd = new Date(exactStart);
+        exactEnd.setDate(exactEnd.getDate() + 1);
+
+        const formatExactDate = (date) => {
+            const pad = value => String(value).padStart(2, '0');
+
+            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} 00:00:00`;
+        };
+
+        return {
+            startDate: formatExactDate(exactStart),
+            endDate: formatExactDate(exactEnd)
+        };
+    }
+
+
+    const start = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate()
+    );
+
+    let end;
+
+    const months = [
+        'january', 'february', 'march', 'april',
+        'may', 'june', 'july', 'august',
+        'september', 'october', 'november', 'december'
+    ];
+
+    const monthIndex = months.indexOf(
+        String(period || '').toLowerCase()
+    );
+
+    if (monthIndex !== -1) {
+
+        let year = now.getFullYear();
+
+        if (monthIndex < now.getMonth()) {
+            year++;
+        }
+
+        const monthStart = new Date(year, monthIndex, 1);
+        const monthEnd = new Date(year, monthIndex + 1, 1);
+
+        const formatLocalDateTime = (date) => {
+            const pad = value => String(value).padStart(2, '0');
+
+            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} 00:00:00`;
+        };
+
+        return {
+            startDate: formatLocalDateTime(monthStart),
+            endDate: formatLocalDateTime(monthEnd)
+        };
+    }
+
+    switch (period) {
+
+        case 'today':
+            end = new Date(start);
+            end.setDate(end.getDate() + 1);
+            break;
+
+        case 'tomorrow':
+            start.setDate(start.getDate() + 1);
+            end = new Date(start);
+            end.setDate(end.getDate() + 1);
+            break;
+
+        case 'this week': {
+            const day = start.getDay();
+            start.setDate(start.getDate() - ((day + 6) % 7));
+            end = new Date(start);
+            end.setDate(end.getDate() + 7);
+            break;
+        }
+
+        case 'next week': {
+            const day = start.getDay();
+            start.setDate(start.getDate() - ((day + 6) % 7) + 7);
+            end = new Date(start);
+            end.setDate(end.getDate() + 7);
+            break;
+        }
+
+        case 'this month':
+            start.setDate(1);
+            end = new Date(
+                start.getFullYear(),
+                start.getMonth() + 1,
+                1
+            );
+            break;
+
+        default:
+            return null;
+    }
+
+    const formatLocalDateTime = (date) => {
+        const pad = value => String(value).padStart(2, '0');
+
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} 00:00:00`;
+    };
+
+    return {
+        startDate: formatLocalDateTime(start),
+        endDate: formatLocalDateTime(end)
+    };
+}
+
+
+
+
+
+
+
+
+
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// ==========================================
+// AI AGENT TOOL REGISTRY - READ ONLY
+// ==========================================
+
+// These are the only tools Gemini can request.
+// All database access remains inside this backend.
+
+const AI_AGENT_TOOL_DECLARATIONS = [
+    {
+        name: 'search_patient_by_name',
+        description: 'Find active patients using their first and last names.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                first_name: {
+                    type: 'string',
+                    description: 'Patient first name'
+                },
+                last_name: {
+                    type: 'string',
+                    description: 'Patient last name'
+                }
+            },
+            required: ['first_name', 'last_name']
+        }
+    },
+    {
+        name: 'list_patient_appointments',
+        description: 'Retrieve appointments for a patient using the patient ID. Optionally filter by appointment status.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                patient_id: {
+                    type: 'integer',
+                    description: 'Patient database ID'
+                },
+                status: {
+                    type: 'string',
+                    enum: [
+                        'SCHEDULED',
+                        'CONFIRMED',
+                        'COMPLETED',
+                        'NO_SHOW',
+                        'CANCELLED'
+                    ],
+                    description: 'Optional appointment status filter'
+                }
+            },
+            required: ['patient_id']
+        }
+    },
+	
+	
+    {
+        name: 'search_inactive_patient_by_name',
+        description: 'ADMIN ONLY: Search inactive patients by exact first and last name for read-only historical record review.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                first_name: {
+                    type: 'string',
+                    description: 'Patient first name'
+                },
+                last_name: {
+                    type: 'string',
+                    description: 'Patient last name'
+                }
+            },
+            required: ['first_name', 'last_name']
+        }
+    },
+    {
+        name: 'list_inactive_patient_appointments',
+        description: 'ADMIN ONLY: Retrieve historical appointments for an inactive patient by patient ID. Read-only; cannot be used to book or modify appointments.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                patient_id: {
+                    type: 'integer',
+                    description: 'Inactive patient database ID'
+                }
+            },
+            required: ['patient_id']
+        }
+    },
+    {
+        name: 'get_patient_by_id',
+        description: 'Find an active patient using the patient database ID.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                patient_id: {
+                    type: 'integer',
+                    description: 'Patient database ID'
+                }
+            },
+            required: ['patient_id']
+        }
+    },
+    {
+        name: 'get_appointment_by_id',
+        description: 'Retrieve an appointment and its patient name using the appointment ID.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                appointment_id: {
+                    type: 'integer',
+                    description: 'Appointment database ID'
+                }
+            },
+            required: ['appointment_id']
+        }
+    }	
+	
+	
+];
+
+
+// ==========================================
+// AI AGENT TOOL EXECUTION ROUTER
+// ==========================================
+
+const AI_AGENT_TOOL_HANDLERS = {
+
+    // Tool 1: Search patient by name
+    // Tool 1: Search patient by name
+    async search_patient_by_name(args, user) {
+
+        if (
+            typeof args.first_name !== 'string' ||
+            typeof args.last_name !== 'string' ||
+            !args.first_name.trim() ||
+            !args.last_name.trim()
+        ) {
+            throw new Error('Valid first name and last name are required');
+        }
+
+        const patients = await getPatientByNameForAI(
+            args.first_name.trim(),
+            args.last_name.trim()
+        );
+
+        // Return only patients the authenticated user can access.
+        const accessiblePatients = [];
+
+        for (const patient of patients) {
+            if (await hasPatientAccess(user, patient.patient_id)) {
+                accessiblePatients.push(patient);
+            }
+        }
+
+        return {
+            count: accessiblePatients.length,
+            patients: accessiblePatients.map(patient => ({
+                patient_id: patient.patient_id,
+                first_name: patient.first_name,
+                last_name: patient.last_name
+            }))
+        };
+    },
+
+
+    // Tool 2: List appointments for a patient
+    async list_patient_appointments(args, user) {
+
+        const patientId = Number(args.patient_id);
+
+        if (
+            !Number.isSafeInteger(patientId) ||
+            patientId <= 0 ||
+            patientId > 2147483647
+        ) {
+            throw new Error('Invalid patient ID');
+        }
+
+        const patient = await getPatientById(patientId);
+
+        if (!patient || !(await hasPatientAccess(user, patientId))) {
+            return {
+                message: 'No active patient found',
+                appointments: []
+            };
+        }
+
+        const allowedStatuses = [
+            'SCHEDULED',
+            'CONFIRMED',
+            'COMPLETED',
+            'NO_SHOW',
+            'CANCELLED'
+        ];
+
+        const status = args.status === undefined
+            ? null
+            : String(args.status).toUpperCase();
+
+        if (status && !allowedStatuses.includes(status)) {
+            throw new Error('Invalid appointment status');
+        }
+
+        const result = await pool.query(
+            `SELECT
+                appointment_id,
+                appointment_date,
+                appointment_type,
+                provider_name,
+                status
+             FROM appointments
+             WHERE patient_id = $1
+             AND ($2::text IS NULL OR status = $2)
+             ORDER BY appointment_date DESC
+             LIMIT 10`,
+            [patientId, status]
+        );
+
+        return {
+            patient_id: patient.patient_id,
+            patient_name:
+                `${patient.first_name} ${patient.last_name}`,
+            count: result.rows.length,
+            appointments: result.rows
+        };
+    },
+	
+	
+	
+
+// Tool 3A: Search inactive patients (ADMIN ONLY)
+    async search_inactive_patient_by_name(args, user) {
+
+        if (!user || user.role !== 'admin') {
+            throw new Error('Access denied. Admin role required.');
+        }
+
+        if (
+            typeof args.first_name !== 'string' ||
+            typeof args.last_name !== 'string' ||
+            !args.first_name.trim() ||
+            !args.last_name.trim()
+        ) {
+            throw new Error('Valid first name and last name are required');
+        }
+
+        const result = await pool.query(
+            `SELECT
+                patient_id,
+                first_name,
+                last_name,
+                date_of_birth,
+                is_active
+             FROM patients
+             WHERE LOWER(first_name) = LOWER($1)
+               AND LOWER(last_name) = LOWER($2)
+               AND is_active = FALSE
+             ORDER BY patient_id`,
+            [
+                args.first_name.trim(),
+                args.last_name.trim()
+            ]
+        );
+
+        return {
+            count: result.rows.length,
+            patients: result.rows
+        };
+    },
+
+
+    // Tool 3B: List historical appointments for inactive patients (ADMIN ONLY)
+    async list_inactive_patient_appointments(args, user) {
+
+        if (!user || user.role !== 'admin') {
+            throw new Error('Access denied. Admin role required.');
+        }
+
+        const patientId = Number(args.patient_id);
+
+        if (
+            !Number.isSafeInteger(patientId) ||
+            patientId <= 0 ||
+            patientId > 2147483647
+        ) {
+            throw new Error('Invalid patient ID');
+        }
+
+        const patientResult = await pool.query(
+            `SELECT
+                patient_id,
+                first_name,
+                last_name
+             FROM patients
+             WHERE patient_id = $1
+               AND is_active = FALSE`,
+            [patientId]
+        );
+
+        if (patientResult.rows.length === 0) {
+            return {
+                found: false,
+                message: 'No inactive patient found with that ID.',
+                appointments: []
+            };
+        }
+
+        const patient = patientResult.rows[0];
+
+        const appointmentResult = await pool.query(
+            `SELECT
+                appointment_id,
+                appointment_date,
+                appointment_type,
+                provider_name,
+                status,
+                reason,
+                duration_minutes,
+                appointment_end
+             FROM appointments
+             WHERE patient_id = $1
+             ORDER BY appointment_date DESC
+             LIMIT 100`,
+            [patientId]
+        );
+
+        return {
+            found: true,
+            patient_id: patient.patient_id,
+            patient_name: `${patient.first_name} ${patient.last_name}`,
+            count: appointmentResult.rows.length,
+            appointments: appointmentResult.rows
+        };
+    },
+
+    // Tool 3: Get patient by ID
+	async get_patient_by_id(args, user) {
+
+        const patientId = Number(args.patient_id);
+
+        if (
+            !Number.isSafeInteger(patientId) ||
+            patientId <= 0 ||
+            patientId > 2147483647
+        ) {
+            throw new Error('Invalid patient ID');
+        }
+
+        const patient = await getPatientById(patientId);
+
+        if (!patient || !(await hasPatientAccess(user, patientId))) {
+            return {
+                found: false,
+                message: `No active patient found with ID ${patientId}.`
+            };
+        }
+
+
+        return {
+            found: true,
+            patient_id: patient.patient_id,
+            first_name: patient.first_name,
+            last_name: patient.last_name
+        };
+    },
+
+
+    // Tool 4: Get appointment by ID
+	async get_appointment_by_id(args, user) {
+
+        const appointmentId = Number(args.appointment_id);
+
+        if (
+            !Number.isSafeInteger(appointmentId) ||
+            appointmentId <= 0 ||
+            appointmentId > 2147483647
+        ) {
+            throw new Error('Invalid appointment ID');
+        }
+
+        const result = await pool.query(
+            `SELECT
+                a.appointment_id,
+                a.patient_id,
+                p.first_name,
+                p.last_name,
+                a.appointment_date,
+                a.appointment_type,
+                a.provider_name,
+                a.status
+             FROM appointments a
+             INNER JOIN patients p
+                ON p.patient_id = a.patient_id
+             WHERE a.appointment_id = $1
+             AND p.is_active = TRUE`,
+            [appointmentId]
+        );
+
+        if (result.rows.length === 0) {
+            return {
+                found: false,
+                message: `No appointment found with ID ${appointmentId}.`
+            };
+        }
+
+        const appointment = result.rows[0];
+
+        // Verify access to the patient linked to this appointment.
+        if (!(await hasPatientAccess(user, appointment.patient_id))) {
+            return {
+                found: false,
+                message: `No appointment found with ID ${appointmentId}.`
+            };
+        }
+
+        return {
+            found: true,
+            ...appointment
+        };
+    
+	
+	}	
+
+
+	
+};
+
+
+// ==========================================
+// AI AGENT - SAFE TOOL ROUTER
+// ==========================================
+
+async function executeAIAgentTool(functionCall, user) {
+
+    if (
+        !functionCall ||
+        typeof functionCall.name !== 'string'
+    ) {
+        throw new Error('Invalid AI tool request');
+    }
+
+    const handler = AI_AGENT_TOOL_HANDLERS[functionCall.name];
+
+    if (!handler) {
+        throw new Error('Requested AI tool is not authorized');
+    }
+
+    const args = functionCall.args || {};
+
+    if (
+        typeof args !== 'object' ||
+        Array.isArray(args)
+    ) {
+        throw new Error('Invalid AI tool arguments');
+    }
+
+    return await handler(args, user);
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+
+
+
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// ==========================================
+// GEMINI AI AGENT
+// ==========================================
+
+// Initialize Gemini client only once
+let geminiClientPromise;
+
+async function getGeminiClient() {
+
+    if (!process.env.GEMINI_API_KEY) {
+        throw new Error('GEMINI_API_KEY is not configured');
+    }
+
+    if (!geminiClientPromise) {
+        geminiClientPromise = import('@google/genai')
+            .then(({ GoogleGenAI }) => {
+                return new GoogleGenAI({
+                    apiKey: process.env.GEMINI_API_KEY
+                });
+            });
+    }
+
+    return geminiClientPromise;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+
+
+
+
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// ==========================================
+// GEMINI AI AGENT - OPTIMIZED SINGLE CALL
+// ==========================================
+
+async function runGeminiAIAgent(message, previousContents = [], user) {
+
+    const ai = await getGeminiClient();
+
+    const model =
+        process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+
+    // Only one Gemini API call is made here.
+    const response = await ai.models.generateContent({
+
+        model,
+
+		contents: [
+			...previousContents,
+			{
+				role: 'user',
+				parts: [{ text: message }]
+			}
+		],
+
+
+        config: {
+            systemInstruction:
+                'You are a healthcare application assistant. ' +
+                'Use the available functions when patient or appointment ' +
+                'database information is requested. Never invent patient ' +
+                'or appointment information. Do not provide medical diagnoses ' +
+                'or treatment instructions. Request only the minimum information ' +
+                'needed to perform a lookup.',
+
+            tools: [
+                {
+                    functionDeclarations:
+                        AI_AGENT_TOOL_DECLARATIONS
+                }
+            ]
+        }
+    });
+
+    // Check whether Gemini requested a backend tool.
+    const functionCall = response.functionCalls?.[0];
+
+    // No tool requested: use Gemini's normal text response.
+    if (!functionCall) {
+        return response.text || 'I could not generate a response.';
+    }
+
+    // Execute the authorized backend tool.
+    const toolResult = await executeAIAgentTool(functionCall, user);
+
+    // Format the result locally. No second Gemini call.
+    switch (functionCall.name) {
+
+        case 'search_inactive_patient_by_name': {
+
+            if (toolResult.count === 0) {
+                return 'No inactive patient found with that name.';
+            }
+
+            return (
+                `Found ${toolResult.count} inactive patient(s):\n\n` +
+                toolResult.patients.map(patient =>
+                    `Patient ID: ${patient.patient_id}\n` +
+                    `Name: ${patient.first_name} ${patient.last_name}\n` +
+                    `Date of Birth: ${patient.date_of_birth || 'Not available'}\n` +
+                    `Status: Inactive`
+                ).join('\n\n')
+            );
+        }
+
+
+        case 'list_inactive_patient_appointments': {
+
+            if (!toolResult.found) {
+                return toolResult.message;
+            }
+
+            if (toolResult.appointments.length === 0) {
+                return (
+                    `No historical appointments found for ` +
+                    `${toolResult.patient_name} ` +
+                    `(Patient ID: ${toolResult.patient_id}).`
+                );
+            }
+
+            return (
+                `Historical appointments for ${toolResult.patient_name} ` +
+                `(Patient ID: ${toolResult.patient_id})\n` +
+                `Total appointments: ${toolResult.count}\n\n` +
+
+                toolResult.appointments.map(appointment =>
+                    `Appointment ID: ${appointment.appointment_id}\n` +
+                    `Date: ${appointment.appointment_date}\n` +
+                    `Type: ${appointment.appointment_type}\n` +
+                    `Provider: ${appointment.provider_name}\n` +
+                    `Status: ${appointment.status}\n` +
+                    `Reason: ${appointment.reason || 'Not specified'}\n` +
+                    `Duration: ${appointment.duration_minutes || 'Not available'} minutes`
+                ).join('\n\n')
+            );
+        }
+
+        case 'search_patient_by_name': {
+
+            if (toolResult.count === 0) {
+                return 'No active patient found with that name.';
+            }
+
+            if (toolResult.count > 1) {
+                return (
+                    'Multiple active patients were found. ' +
+                    'Please use a patient ID to identify the correct patient.\n\n' +
+                    toolResult.patients.map(patient =>
+                        `Patient ID: ${patient.patient_id} | ` +
+                        `Name: ${patient.first_name} ${patient.last_name}`
+                    ).join('\n')
+                );
+            }
+
+            const patient = toolResult.patients[0];
+
+            return (
+                'Patient found successfully.\n\n' +
+                `Patient ID: ${patient.patient_id}\n` +
+                `Name: ${patient.first_name} ${patient.last_name}`
+            );
+        }
+
+
+        case 'list_patient_appointments': {
+
+            if (toolResult.appointments.length === 0) {
+                return (
+                    `No appointments found for ` +
+                    `${toolResult.patient_name || 'this patient'}.`
+                );
+            }
+
+            return (
+                `Appointments for ${toolResult.patient_name} ` +
+                `(Patient ID: ${toolResult.patient_id})\n\n` +
+
+                toolResult.appointments.map(appointment =>
+                    `Appointment ID: ${appointment.appointment_id}\n` +
+                    `Date: ${appointment.appointment_date}\n` +
+                    `Type: ${appointment.appointment_type}\n` +
+                    `Provider: ${appointment.provider_name}\n` +
+                    `Status: ${appointment.status}`
+                ).join('\n\n')
+            );
+        }
+
+
+        case 'get_patient_by_id': {
+
+            if (!toolResult.found) {
+                return toolResult.message;
+            }
+
+            return (
+                'Patient found successfully.\n\n' +
+                `Patient ID: ${toolResult.patient_id}\n` +
+                `Name: ${toolResult.first_name} ${toolResult.last_name}`
+            );
+        }
+
+
+        case 'get_appointment_by_id': {
+
+            if (!toolResult.found) {
+                return toolResult.message;
+            }
+
+            return (
+                'Appointment found successfully.\n\n' +
+                `Appointment ID: ${toolResult.appointment_id}\n` +
+                `Patient ID: ${toolResult.patient_id}\n` +
+                `Patient: ${toolResult.first_name} ${toolResult.last_name}\n` +
+                `Date: ${toolResult.appointment_date}\n` +
+                `Type: ${toolResult.appointment_type}\n` +
+                `Provider: ${toolResult.provider_name}\n` +
+                `Status: ${toolResult.status}`
+            );
+        }
+
+
+        default:
+            return 'The requested information was retrieved.';
+    }
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ==========================================
+// AI CHAT API
+// ==========================================
+
+
+// ==========================================
+// AI CONVERSATION CONCURRENCY PROTECTION
+// ==========================================
+
+const activeAIConversationRequests = new Set();
+
+function preventConcurrentAIConversationRequests(req, res, next) {
+
+    const conversationId = req.body?.conversation_id;
+
+    // Requests without a conversation ID are not locked
+    if (!conversationId || typeof conversationId !== 'string') {
+        return next();
+    }
+
+    const conversationKey =
+        `${req.user.user_id}:${conversationId}`;
+
+    // Reject another active request for this conversation
+    if (activeAIConversationRequests.has(conversationKey)) {
+        return res.status(409).json({
+            reply: 'Another request is currently processing this conversation. Please try again shortly.'
+        });
+    }
+
+    activeAIConversationRequests.add(conversationKey);
+
+    let released = false;
+
+    function releaseConversationLock() {
+        if (released) {
+            return;
+        }
+
+        released = true;
+        activeAIConversationRequests.delete(conversationKey);
+    }
+
+    // Release the lock when the response finishes or closes
+    res.on('finish', releaseConversationLock);
+    res.on('close', releaseConversationLock);
+
+    next();
+	//setTimeout(next, 10000);
+}
+
+// ==========================================
+
+
+
+// ==========================================
+// AI CONVERSATION AUDIT LOGGING
+// ==========================================
+
+function classifyAIAction(message) {
+    const text = (message || '').toLowerCase();
+
+    if (/\b(cancel|delete)\b.*\bappointment\b|\bappointment\b.*\b(cancel|delete)\b/.test(text)) {
+        return 'APPOINTMENT_CANCELLATION';
+    }
+
+    if (
+        /\b(reschedule|change|move|moved)\b.*\bappointment\b|\bappointment\b.*\b(reschedule|change|move|moved)\b/.test(text)
+    ) {
+        return 'APPOINTMENT_RESCHEDULE';
+    }
+
+    if (/\b(book|schedule|create)\b.*\bappointment\b/.test(text)) {
+        return 'APPOINTMENT_BOOKING';
+    }
+
+    if (
+        /\b(confirm|confirmed|complete|completed|no[\s-]?show|mark)\b.*\bappointment\b|\bappointment\b.*\b(confirm|confirmed|complete|completed|no[\s-]?show)\b/.test(text)
+    ) {
+        return 'APPOINTMENT_STATUS_UPDATE';
+    }
+
+    if (/\bappointments?\b/.test(text)) {
+        return 'APPOINTMENT_LOOKUP';
+    }
+
+    if (/\bpatients?\b/.test(text)) {
+        return 'PATIENT_LOOKUP';
+    }
+
+    return 'AI_CHAT';
+}
+
+
+function auditAIChatRequest(req, res, next) {
+    req.aiAuditOutcome = null;
+
+
+
+
+
+
+	const actionType = pendingAppointmentConfirmations.has(req.user.user_id)
+		? 'APPOINTMENT_BOOKING'
+		: pendingAppointmentCancellations.has(req.user.user_id)
+			? 'APPOINTMENT_CANCELLATION'
+			: pendingAppointmentReschedulings.has(req.user.user_id)
+				? 'APPOINTMENT_RESCHEDULE'
+				: pendingAppointmentStatusUpdates.has(req.user.user_id)
+					? 'APPOINTMENT_STATUS_UPDATE'
+					: classifyAIAction(req.body?.message);
+				
+				
+
+
+    res.on('finish', () => {
+
+        const statusCode = res.statusCode;
+
+        let auditStatus = 'RESPONSE_2XX';
+
+		if (statusCode >= 500) {
+			auditStatus = 'ERROR_5XX';
+
+			if (req.aiAuditOutcome === null) {
+				req.aiAuditOutcome = 'FAILED';
+			}
+
+		} else if (statusCode >= 400) {
+			auditStatus = 'REJECTED_4XX';
+
+			if (req.aiAuditOutcome === null) {
+				req.aiAuditOutcome = 'FAILED';
+			}
+		}
+
+        const conversationId =
+            typeof req.body?.conversation_id === 'string' &&
+            /^[a-zA-Z0-9_-]{1,100}$/.test(req.body.conversation_id)
+                ? req.body.conversation_id
+                : null;
+
+
+		console.log('[AI AUDIT DEBUG - FINISH]', {
+			conversation_id: conversationId,
+			action_type: actionType,
+			outcome: req.aiAuditOutcome
+		});
+
+        pool.query(
+            `INSERT INTO ai_audit_logs
+                (
+                    user_id,
+                    user_role,
+                    action_type,
+                    conversation_id,
+                    status,
+                    business_outcome,
+                    details
+                )
+              VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+            [
+                req.user.user_id,
+                req.user.role,
+                actionType,
+                conversationId,
+                auditStatus,
+                req.aiAuditOutcome,
+                JSON.stringify({
+                    http_status: statusCode
+                })
+            ]
+        ).catch(error => {
+            console.error('[AI AUDIT LOG ERROR]', error.message);
+        });
+    });
+
+    next();
+}
+
+// ==========================================
+
+
+app.post(
+    '/api/ai/chat',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    auditAIChatRequest,
+    preventConcurrentAIConversationRequests,
+    async (req, res) => {
+
+        try {            
+			
+			const { message, conversation_id } = req.body;
+
+			// Validate optional conversation ID
+			if (
+				conversation_id !== undefined &&
+				(
+					typeof conversation_id !== 'string' ||
+					!/^[a-zA-Z0-9_-]{1,100}$/.test(conversation_id)
+				)
+			) {
+				return res.status(400).json({
+					error: 'Invalid conversation_id'
+				});
+			}
+
+            // Validate message
+            if (typeof message !== 'string' || !message.trim()) {
+                return res.status(400).json({
+                    error: 'Message is required'
+                });
+            }
+
+            if (message.length > 2000) {
+                return res.status(400).json({
+                    error: 'Message cannot exceed 2000 characters'
+                });
+            }
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - 15 MINUTE TIMEOUT
+			// ==========================================
+
+			const existingPendingBooking =
+				pendingAppointmentConfirmations.get(req.user.user_id);
+
+			if (existingPendingBooking) {
+
+				const now = Date.now();
+
+				const lastActivity =
+					existingPendingBooking.last_activity_at || now;
+
+				const inactivityLimit = AI_CONVERSATION_TIMEOUT_MS;
+				//const inactivityLimit = 30 * 1000;
+
+				if (now - lastActivity > inactivityLimit) {
+
+					req.aiAuditOutcome = 'FAILED';
+
+					pendingAppointmentConfirmations.delete(req.user.user_id);
+
+					return res.status(410).json({
+						reply: 'Your appointment booking session expired due to inactivity. Please start a new booking.'
+					});
+				}
+
+				// Refresh inactivity timer
+				existingPendingBooking.last_activity_at = now;
+			}
+
+
+
+
+
+			// ==========================================
+			// MUTUAL EXCLUSION - BOOKING PENDING -> RESCHEDULING
+			// ==========================================
+
+			const pendingBookingRescheduleAttempt = message.match(
+				/^\s*(?:reschedule|change|move)\s+appointment\s+(?:id\s*)?#?(\d+)\b/i
+			);
+
+			if (
+				pendingBookingRescheduleAttempt &&
+				pendingAppointmentConfirmations.has(req.user.user_id)
+			) {
+				return res.json({
+					reply: 'You already have an appointment booking in progress. Please complete or decline that confirmation before starting a rescheduling.'
+				});
+			}
+
+ 
+
+			// ==========================================
+			// AI APPOINTMENT STATUS UPDATE - START
+			// ==========================================
+
+			const pendingStatusUpdate =
+				pendingAppointmentStatusUpdates.get(req.user.user_id);
+
+			// Handle an existing pending status update
+			if (pendingStatusUpdate) {
+
+				const now = Date.now();
+				const inactivityLimit = AI_CONVERSATION_TIMEOUT_MS;
+
+				if (now - pendingStatusUpdate.last_activity_at > inactivityLimit) {
+
+					req.aiAuditOutcome = 'FAILED';
+
+					pendingAppointmentStatusUpdates.delete(req.user.user_id);
+
+					return res.status(410).json({
+						reply: 'Your appointment status update session expired. No changes were made. Please start again.'
+					});
+				}
+
+				pendingStatusUpdate.last_activity_at = now;
+
+				const confirmation = message.trim().toLowerCase();
+
+
+				if (/^no[!.]*$/.test(confirmation)) {
+
+					req.aiAuditOutcome = 'DECLINED';
+
+					pendingAppointmentStatusUpdates.delete(req.user.user_id);
+
+					return res.json({
+						reply: 'Appointment status update declined. The appointment remains unchanged.'
+					});
+				}
+				
+				if (/^yes[!.]*$/.test(confirmation)) {
+
+					req.aiAuditOutcome = 'FAILED';
+
+					// Verify appointment still has its original status
+
+					const currentAppointment = await pool.query(
+						`SELECT a.status, a.patient_id
+						 FROM appointments a
+						 INNER JOIN patients p
+							ON p.patient_id = a.patient_id
+						 WHERE a.appointment_id = $1
+						 AND p.is_active = TRUE`,
+						[pendingStatusUpdate.appointment_id]
+					);
+
+					if (
+						currentAppointment.rows.length === 0 ||
+						currentAppointment.rows[0].status !== pendingStatusUpdate.original_status
+					) {
+
+						req.aiAuditOutcome = 'FAILED';
+
+						pendingAppointmentStatusUpdates.delete(req.user.user_id);
+
+						return res.status(409).json({
+							reply: 'The appointment was not updated because it is no longer available or its status has changed. Please check the appointment again.'
+						});
+					}
+
+
+					// Recheck patient access immediately before updating appointment status
+					if (
+						!(await hasPatientAccess(
+							req.user,
+							currentAppointment.rows[0].patient_id
+						))
+					) {
+						req.aiAuditOutcome = 'FAILED';
+
+						pendingAppointmentStatusUpdates.delete(req.user.user_id);
+
+						return res.status(404).json({
+							reply: 'The appointment could not be found or is no longer accessible.'
+						});
+					}
+
+
+					const result = await updateAppointmentStatusRecord({
+						appointment_id: pendingStatusUpdate.appointment_id,
+						status: pendingStatusUpdate.new_status
+					});
+
+					pendingAppointmentStatusUpdates.delete(req.user.user_id);
+
+					if (result.statusCode !== 200) {
+						
+						req.aiAuditOutcome = 'FAILED';
+
+						return res.status(result.statusCode).json({
+							reply: result.body.message ||
+								result.body.error ||
+								'The appointment status could not be updated.'
+						});
+					}
+
+					req.aiAuditOutcome = 'COMPLETED';
+
+					return res.json({
+						reply: `Appointment ${result.body.appointment.appointment_id} status has been successfully updated to ${result.body.appointment.status}.`,
+						appointment: result.body.appointment
+					});
+				}
+
+				return res.json({
+					reply: 'Please reply YES to confirm the appointment status update or NO to decline it.'
+				});
+			}
+
+
+			// Recognize appointment status update requests
+
+			let statusUpdateMatch = message.match(
+				/^\s*(confirm|complete)\s+appointment\s+(?:id\s*)?#?(\d+)\s*[?.!]*$/i
+			);
+
+			let requestedStatus = null;
+			let appointmentIdText = null;
+
+			if (statusUpdateMatch) {
+
+				appointmentIdText = statusUpdateMatch[2];
+
+				requestedStatus =
+					statusUpdateMatch[1].toLowerCase() === 'confirm'
+						? 'CONFIRMED'
+						: 'COMPLETED';
+
+			} else {
+
+				statusUpdateMatch = message.match(
+					/^\s*mark\s+appointment\s+(?:id\s*)?#?(\d+)\s+as\s+(confirmed|completed|no[\s-]?show)\s*[?.!]*$/i
+				);
+
+				if (statusUpdateMatch) {
+
+					appointmentIdText = statusUpdateMatch[1];
+					
+					const requestedText = statusUpdateMatch[2]
+						.toLowerCase()
+						.replace(/[\s-]/g, '');
+
+					requestedStatus =
+						requestedText === 'noshow'
+							? 'NO_SHOW'
+							: requestedText.toUpperCase();
+										
+				}
+			}
+
+
+			if (statusUpdateMatch) {
+
+				// Prevent overlapping pending operations
+
+				if (
+					pendingAppointmentConfirmations.has(req.user.user_id) ||
+					pendingAppointmentCancellations.has(req.user.user_id) ||
+					pendingAppointmentReschedulings.has(req.user.user_id)
+				) {
+					return res.json({
+						reply: 'You already have another appointment operation awaiting confirmation. Please complete or decline that operation before starting a status update.'
+					});
+				}
+
+				const appointmentId = Number(appointmentIdText);
+
+				if (
+					!Number.isSafeInteger(appointmentId) ||
+					appointmentId <= 0 ||
+					appointmentId > 2147483647
+				) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.status(400).json({
+						reply: 'Please provide a valid appointment ID.'
+					});
+				}
+
+				const result = await pool.query(
+					`SELECT
+						a.appointment_id,
+						a.patient_id,
+						p.first_name,
+						p.last_name,
+						a.provider_name,
+						a.appointment_date,
+						a.appointment_type,
+						a.status
+					 FROM appointments a
+					 INNER JOIN patients p
+						ON p.patient_id = a.patient_id
+					 WHERE a.appointment_id = $1
+					 AND p.is_active = TRUE`,
+					[appointmentId]
+				);
+
+				if (result.rows.length === 0) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.status(404).json({
+						reply: `No appointment found with ID ${appointmentId}.`
+					});
+				}
+
+				const appointment = result.rows[0];
+
+				// Verify the user has access to the patient linked to this appointment
+				if (!(await hasPatientAccess(req.user, appointment.patient_id))) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.status(404).json({
+						reply: `No appointment found with ID ${appointmentId}.`
+					});
+				}
+
+				const allowedTransitions = {
+					SCHEDULED: ['CONFIRMED', 'COMPLETED', 'NO_SHOW'],
+					CONFIRMED: ['COMPLETED', 'NO_SHOW']
+				};
+
+				
+
+
+
+				if (
+					!allowedTransitions[appointment.status] ||
+					!allowedTransitions[appointment.status].includes(requestedStatus)
+				) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.status(409).json({
+						reply: `Appointment ${appointmentId} cannot be changed from ${appointment.status} to ${requestedStatus}.`
+					});
+				}
+
+
+				pendingAppointmentStatusUpdates.set(req.user.user_id, {
+					appointment_id: appointment.appointment_id,
+					original_status: appointment.status,
+					new_status: requestedStatus,
+					last_activity_at: Date.now()
+				});
+
+				req.aiAuditOutcome = 'PENDING';
+
+				return res.json({
+					reply:
+						'Please review the requested appointment status update:\n\n' +
+						`Appointment ID: ${appointment.appointment_id}\n` +
+						`Patient: ${appointment.first_name} ${appointment.last_name}\n` +
+						`Provider: ${appointment.provider_name}\n` +
+						`Date and time: ${appointment.appointment_date}\n` +
+						`Appointment type: ${appointment.appointment_type}\n` +
+						`Current status: ${appointment.status}\n` +
+						`Requested status: ${requestedStatus}\n\n` +
+						'Do you want to confirm this status update? Reply YES to confirm or NO to decline.'
+				});
+			}
+
+			// ==========================================
+			// AI APPOINTMENT STATUS UPDATE - END
+			// ==========================================
+ 
+
+			// ==========================================
+			// AI APPOINTMENT CANCELLATION - START
+			// ==========================================
+
+			const cancelAppointmentMatch = message.match(
+				/^\s*(?:cancel|cancellation\s+request\s+for)\s+appointment\s+(?:id\s*)?#?(\d+)\s*[?.!]*$/i
+			);
+
+
+
+			if (cancelAppointmentMatch) {
+				
+				// Prevent a second cancellation while cancellation is pending
+				if (pendingAppointmentCancellations.has(req.user.user_id)) {
+					return res.json({
+						reply: 'You already have an appointment cancellation awaiting confirmation. Please complete or decline that confirmation before starting another cancellation.'
+					});
+				}
+								
+				
+
+				// Prevent cancellation while appointment rescheduling is pending
+				if (pendingAppointmentReschedulings.has(req.user.user_id)) {
+					return res.json({
+						reply: 'You already have an appointment rescheduling in progress. Please complete or decline that confirmation before starting a cancellation.'
+					});
+				}
+
+
+				// Prevent cancellation while appointment status update is pending
+				if (pendingAppointmentStatusUpdates.has(req.user.user_id)) {
+						return res.json({
+								reply: 'You already have an appointment status update awaiting confirmation. Please complete or decline that update before starting a cancellation.'
+						});
+				}
+
+
+				// Prevent cancellation while appointment booking is pending
+				if (pendingAppointmentConfirmations.has(req.user.user_id)) {
+						return res.json({
+								reply: 'You already have an appointment booking in progress. Please complete or decline that confirmation before starting a cancellation.'
+						});
+				}
+				
+				
+				
+				
+				
+
+				const appointmentId = Number(cancelAppointmentMatch[1]);
+
+
+				if (
+					!Number.isSafeInteger(appointmentId) ||
+					appointmentId <= 0 ||
+					appointmentId > 2147483647
+				) {
+					return res.json({
+						reply: 'Please provide a valid appointment ID.'
+					});
+				}
+
+				const result = await pool.query(
+					`SELECT
+						a.appointment_id,
+						a.patient_id,
+						p.first_name,
+						p.last_name,
+						a.provider_name,
+						a.appointment_date,
+						a.appointment_type,
+						a.status
+					 FROM appointments a
+					 INNER JOIN patients p
+						ON p.patient_id = a.patient_id
+					 WHERE a.appointment_id = $1
+					 AND p.is_active = TRUE`,
+					[appointmentId]
+				);
+
+				if (result.rows.length === 0) {
+					return res.json({
+						reply: `No appointment found with ID ${appointmentId}.`
+					});
+				}
+
+				const appointment = result.rows[0];
+
+				// Verify the user has access to the patient linked to this appointment
+				if (!(await hasPatientAccess(req.user, appointment.patient_id))) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.status(404).json({
+						reply: `No appointment found with ID ${appointmentId}.`
+					});
+				}
+
+				if (!['SCHEDULED', 'CONFIRMED'].includes(appointment.status)) {
+					return res.json({
+						reply: `Appointment ${appointmentId} cannot be cancelled because its current status is ${appointment.status}.`
+					});
+				}
+
+				pendingAppointmentCancellations.set(req.user.user_id, {
+					appointment_id: appointment.appointment_id,
+					last_activity_at: Date.now()
+				});
+
+				return res.json({
+					reply:
+						'Please review the appointment before cancellation:\n\n' +
+						`Appointment ID: ${appointment.appointment_id}\n` +
+						`Patient: ${appointment.first_name} ${appointment.last_name}\n` +
+						`Provider: ${appointment.provider_name}\n` +
+						`Date and time: ${appointment.appointment_date}\n` +
+						`Appointment type: ${appointment.appointment_type}\n` +
+						`Current status: ${appointment.status}\n\n` +
+						'Are you sure you want to cancel this appointment? Reply YES to confirm or NO to keep it.'
+				});
+			}
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CANCELLATION - CONFIRMATION
+			// ==========================================
+
+			const pendingCancellation =
+					pendingAppointmentCancellations.get(req.user.user_id);
+
+			if (pendingCancellation) {
+
+					const now = Date.now();
+					const inactivityLimit = AI_CONVERSATION_TIMEOUT_MS;
+					//const inactivityLimit = 1 * 60 * 1000;
+
+					if (
+						now - pendingCancellation.last_activity_at >
+						inactivityLimit
+					) {
+						req.aiAuditOutcome = 'FAILED';
+
+						pendingAppointmentCancellations.delete(
+							req.user.user_id
+						);
+
+						return res.status(410).json({
+							reply: 'Your appointment cancellation session expired. No appointment was cancelled. Please start again.'
+						});
+					}
+
+					pendingCancellation.last_activity_at = now;
+
+					const confirmation = message.trim().toLowerCase();
+
+					// User confirms cancellation
+					if (/^yes[!.]*$/.test(confirmation)) {
+
+							// Recheck patient access immediately before cancelling the appointment
+							const currentAppointment = await pool.query(
+								`SELECT patient_id
+								 FROM appointments
+								 WHERE appointment_id = $1`,
+								[pendingCancellation.appointment_id]
+							);
+
+							if (
+								currentAppointment.rows.length === 0 ||
+								!(await hasPatientAccess(
+									req.user,
+									currentAppointment.rows[0].patient_id
+								))
+							) {
+								req.aiAuditOutcome = 'FAILED';
+
+								pendingAppointmentCancellations.delete(req.user.user_id);
+
+								return res.status(404).json({
+									reply: 'The appointment could not be found or is no longer accessible.'
+								});
+							}
+
+
+							req.aiAuditOutcome = 'FAILED';
+							const result = await cancelAppointmentRecord({
+								appointment_id: pendingCancellation.appointment_id
+							});
+
+							pendingAppointmentCancellations.delete(req.user.user_id);
+
+							if (result.statusCode !== 200) {
+								req.aiAuditOutcome = 'FAILED';
+
+								return res.status(result.statusCode).json({
+									reply: result.body.message ||
+										result.body.error ||
+										'The appointment could not be cancelled. Please try again.'
+								});
+							}
+
+							req.aiAuditOutcome = 'COMPLETED';
+							return res.json({
+								reply: `Appointment ${result.body.appointment.appointment_id} has been cancelled successfully. The appointment record has been preserved for audit history.`,
+								appointment: result.body.appointment
+							});
+
+					}
+
+					// User declines cancellation
+					if (/^no[!.]*$/.test(confirmation)) {
+							req.aiAuditOutcome = 'DECLINED';
+							pendingAppointmentCancellations.delete(
+									req.user.user_id
+							);
+
+							return res.json({
+									reply: 'Appointment cancellation declined. The appointment remains unchanged.'
+							});
+					}
+
+					
+
+
+					// Block new rescheduling requests while cancellation is pending
+					const rescheduleRequestWhileCancellationPending = message.match(
+						/^\s*(?:reschedule|change|move)\s+appointment\s+(?:id\s*)?#?(\d+)\s*[?.!]*$/i
+					);
+
+					if (rescheduleRequestWhileCancellationPending) {
+						return res.json({
+							reply: 'You already have an appointment cancellation awaiting confirmation. Please complete or decline that confirmation before starting a rescheduling.'
+						});
+					}
+					
+					
+					// Block new booking requests while cancellation is pending
+					const bookingRequestWhileCancellationPending = message.match(
+							/^\s*(?:book|schedule|create)\s+(?:an?\s+)?appointment\s+for\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s*[?.!]*$/i
+					);
+
+					if (bookingRequestWhileCancellationPending) {
+							return res.json({
+									reply: 'You already have an appointment cancellation awaiting confirmation. Please complete or decline that confirmation before starting a new booking.'
+							});
+					}
+
+					// Any other response
+					return res.json({
+							reply: 'Please reply YES to confirm cancellation or NO to keep the appointment.'
+					});
+						
+					
+			}
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT RESCHEDULING - START
+			// ==========================================
+
+			const rescheduleAppointmentMatch = message.match(
+				/^\s*(?:reschedule|change|move)\s+appointment\s+(?:id\s*)?#?(\d+)\b/i
+			);
+
+
+			if (rescheduleAppointmentMatch) {
+
+				// Prevent rescheduling while booking is pending
+				if (pendingAppointmentConfirmations.has(req.user.user_id)) {
+					return res.json({
+						reply: 'You already have an appointment booking in progress. Please complete or decline that booking before starting a rescheduling.'
+					});
+				}
+
+				// Prevent multiple simultaneous rescheduling sessions
+				if (pendingAppointmentReschedulings.has(req.user.user_id)) {
+					return res.json({
+						reply: 'You already have an appointment rescheduling in progress. Please complete or decline it first.'
+					});
+				}
+
+
+				// Prevent rescheduling while appointment status update is pending
+				if (pendingAppointmentStatusUpdates.has(req.user.user_id)) {
+						return res.json({
+								reply: 'You already have an appointment status update awaiting confirmation. Please complete or decline that update before starting a rescheduling.'
+						});
+				}
+
+
+				const appointmentId = Number(rescheduleAppointmentMatch[1]);
+
+				if (
+					!Number.isSafeInteger(appointmentId) ||
+					appointmentId <= 0 ||
+					appointmentId > 2147483647
+				) {
+					return res.json({
+						reply: 'Please provide a valid appointment ID.'
+					});
+				}
+
+				const result = await pool.query(
+					`SELECT
+						a.appointment_id,
+						a.patient_id,
+						p.first_name,
+						p.last_name,
+						a.provider_name,
+						a.appointment_date,
+						a.appointment_type,
+						a.status
+					 FROM appointments a
+					 INNER JOIN patients p
+						ON p.patient_id = a.patient_id
+					 WHERE a.appointment_id = $1
+					 AND p.is_active = TRUE`,
+					[appointmentId]
+				);
+
+				if (result.rows.length === 0) {
+					return res.json({
+						reply: `No appointment found with ID ${appointmentId}.`
+					});
+				}
+
+				const appointment = result.rows[0];
+				
+				// Verify the user has access to the patient linked to this appointment
+				if (!(await hasPatientAccess(req.user, appointment.patient_id))) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.status(404).json({
+						reply: `No appointment found with ID ${appointmentId}.`
+					});
+				}
+
+				if (!['SCHEDULED', 'CONFIRMED'].includes(appointment.status)) {
+					return res.json({
+						reply: `Appointment ${appointmentId} cannot be rescheduled because its current status is ${appointment.status}.`
+					});
+				}
+
+				pendingAppointmentReschedulings.set(req.user.user_id, {
+					appointment_id: appointment.appointment_id,
+					patient_id: appointment.patient_id,
+					patient_name: `${appointment.first_name} ${appointment.last_name}`,
+					provider_name: appointment.provider_name,
+					appointment_type: appointment.appointment_type,
+					old_appointment_date: appointment.appointment_date,
+					new_appointment_date: null,
+					last_activity_at: Date.now()
+				});
+
+				//console.log('RESCHEDULE START PID:', process.pid);
+
+				return res.json({
+					reply:
+						'I found the appointment:\n\n' +
+						`Appointment ID: ${appointment.appointment_id}\n` +
+						`Patient: ${appointment.first_name} ${appointment.last_name}\n` +
+						`Provider: ${appointment.provider_name}\n` +
+						`Current date and time: ${appointment.appointment_date}\n` +
+						`Appointment type: ${appointment.appointment_type}\n\n` +
+						'What new date and time would you like? Please use YYYY-MM-DD HH:MM format.'
+				});
+			}
+
+
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT RESCHEDULING - DATE INPUT
+			// ==========================================
+
+			const pendingRescheduling =
+				pendingAppointmentReschedulings.get(req.user.user_id);
+
+
+			//console.log('RESCHEDULE DEBUG:', {
+			//	process_id: process.pid,
+			//	user_id: req.user.user_id,
+			//	hasPendingRescheduling: pendingAppointmentReschedulings.has(req.user.user_id),
+			//	pendingUserIds: [...pendingAppointmentReschedulings.keys()]
+			//});
+
+
+			if (pendingRescheduling) {
+
+				const now = Date.now();
+				const inactivityLimit = AI_CONVERSATION_TIMEOUT_MS;
+				//const inactivityLimit = 1 * 60 * 1000;
+
+				if (now - pendingRescheduling.last_activity_at > inactivityLimit) {
+
+					req.aiAuditOutcome = 'FAILED';
+
+					pendingAppointmentReschedulings.delete(req.user.user_id);
+
+					return res.status(410).json({
+						reply: 'Your appointment rescheduling session expired. The original appointment remains unchanged. Please start again.'
+					});
+				}
+
+				pendingRescheduling.last_activity_at = now;
+
+				const rescheduleResponse = message.trim().toLowerCase();
+				
+
+
+
+				// Prevent starting a new booking while rescheduling is pending
+				const bookingRequestDuringRescheduling = message.match(
+						/^\s*(?:book|schedule|create)\s+(?:an?\s+)?appointment\s+for\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s*[?.!]*$/i
+				);
+
+				if (bookingRequestDuringRescheduling) {
+						return res.json({
+								reply: 'You already have an appointment rescheduling in progress. Please complete or decline that confirmation before starting a new booking.'
+						});
+				}
+
+
+				// User declines rescheduling
+				if (/^no[!.]*$/.test(rescheduleResponse)) {
+
+					req.aiAuditOutcome = 'DECLINED';
+
+					pendingAppointmentReschedulings.delete(req.user.user_id);
+
+					return res.json({
+						reply: 'Appointment rescheduling cancelled. The original appointment remains unchanged.'
+					});
+				}
+
+
+
+
+				// User confirms rescheduling
+				if (/^yes[!.]*$/.test(rescheduleResponse)) {
+
+					req.aiAuditOutcome = 'FAILED';
+
+					if (!pendingRescheduling.new_appointment_date) {
+						return res.json({
+							reply: 'Please provide the new appointment date and time first, using YYYY-MM-DD HH:MM format.'
+						});
+					}
+
+					// Recheck that the proposed appointment is still in the future
+					const proposedTimestamp = new Date(
+						pendingRescheduling.new_appointment_date.replace(' ', 'T')
+					).getTime();
+
+					if (
+						!Number.isFinite(proposedTimestamp) ||
+						proposedTimestamp <= Date.now()
+					) {
+						pendingRescheduling.new_appointment_date = null;
+
+						return res.json({
+							reply: 'The proposed appointment date and time must still be in the future. Please provide another date and time.'
+						});
+					}
+
+					// Check for an existing appointment at the proposed date and time
+					const duplicateAppointment = await pool.query(
+						`SELECT appointment_id
+						 FROM appointments
+						 WHERE patient_id = $1
+						 AND LOWER(TRIM(provider_name)) = LOWER(TRIM($2))
+						 AND appointment_date = $3::timestamp
+						 AND status <> 'CANCELLED'
+						 AND appointment_id <> $4
+						 LIMIT 1`,
+						[
+							pendingRescheduling.patient_id,
+							pendingRescheduling.provider_name,
+							pendingRescheduling.new_appointment_date,
+							pendingRescheduling.appointment_id
+						]
+					);
+
+					if (duplicateAppointment.rows.length > 0) {
+
+						pendingRescheduling.new_appointment_date = null;
+
+						return res.json({
+							reply:
+								`Another appointment (ID ${duplicateAppointment.rows[0].appointment_id}) already exists for this patient with the same provider at that date and time.\n\n` +
+								'Please provide a different date and time.'
+						});
+					}
+
+
+
+					// Reschedule appointment using shared helper
+
+					// Recheck patient access immediately before rescheduling
+					const currentAppointment = await pool.query(
+						`SELECT patient_id
+						 FROM appointments
+						 WHERE appointment_id = $1`,
+						[pendingRescheduling.appointment_id]
+					);
+
+					if (
+						currentAppointment.rows.length === 0 ||
+						!(await hasPatientAccess(
+							req.user,
+							currentAppointment.rows[0].patient_id
+						))
+					) {
+						req.aiAuditOutcome = 'FAILED';
+
+						pendingAppointmentReschedulings.delete(req.user.user_id);
+
+						return res.status(404).json({
+							reply: 'The appointment could not be found or is no longer accessible.'
+						});
+					}
+
+					const rescheduleResult =
+						await rescheduleAppointmentRecord({
+							appointment_id:
+								pendingRescheduling.appointment_id,
+							appointment_date:
+								pendingRescheduling.new_appointment_date
+						});
+
+					pendingAppointmentReschedulings.delete(
+						req.user.user_id
+					);
+
+					if (rescheduleResult.statusCode !== 200) {
+
+						req.aiAuditOutcome = 'FAILED';
+
+						return res.status(rescheduleResult.statusCode).json({
+							reply:
+								rescheduleResult.body.message ||
+								rescheduleResult.body.error ||
+								'The appointment could not be rescheduled. The original appointment was not changed.'
+						});
+					}
+
+					const updatedAppointment =
+						rescheduleResult.body.appointment;
+
+
+					req.aiAuditOutcome = 'COMPLETED';
+
+					return res.json({
+						reply:
+							`Appointment ${updatedAppointment.appointment_id} has been successfully rescheduled.\n\n` +
+							`New date and time: ${updatedAppointment.appointment_date}\n` +
+							`Provider: ${updatedAppointment.provider_name}\n` +
+							`Appointment type: ${updatedAppointment.appointment_type}\n` +
+							`Status: ${updatedAppointment.status}`,
+						appointment: updatedAppointment
+					});
+
+
+
+				}
+
+
+
+
+				// Handle invalid confirmation responses after a proposed date is entered
+				if (
+					pendingRescheduling.new_appointment_date &&
+					!/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$/.test(message.trim())
+				) {
+					return res.json({
+						reply: 'Invalid confirmation. Please reply YES to confirm rescheduling or NO to keep the original appointment.'
+					});
+				}
+
+
+
+				// Validate replacement date and time
+				const rescheduleDateTimeMatch = message.trim().match(
+					/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/
+				);
+
+				if (!rescheduleDateTimeMatch) {
+					return res.json({
+						reply: 'Invalid format. Please use YYYY-MM-DD HH:MM, for example 2026-12-22 11:00. Reply NO to cancel rescheduling.'
+					});
+				}
+
+				const year = Number(rescheduleDateTimeMatch[1]);
+				const month = Number(rescheduleDateTimeMatch[2]);
+				const day = Number(rescheduleDateTimeMatch[3]);
+				const hour = Number(rescheduleDateTimeMatch[4]);
+				const minute = Number(rescheduleDateTimeMatch[5]);
+
+				const newAppointmentDate = new Date(
+					year,
+					month - 1,
+					day,
+					hour,
+					minute
+				);
+
+				if (
+					newAppointmentDate.getFullYear() !== year ||
+					newAppointmentDate.getMonth() !== month - 1 ||
+					newAppointmentDate.getDate() !== day ||
+					newAppointmentDate.getHours() !== hour ||
+					newAppointmentDate.getMinutes() !== minute
+				) {
+					return res.json({
+						reply: 'That is not a valid calendar date or time. Please try again.'
+					});
+				}
+
+				if (newAppointmentDate.getTime() <= Date.now()) {
+					return res.json({
+						reply: 'The new appointment date and time must be in the future. Please provide another date and time.'
+					});
+				}
+
+
+
+
+				// Check for duplicate appointment before asking for confirmation
+				const proposedAppointmentDate =
+					`${rescheduleDateTimeMatch[1]}-${rescheduleDateTimeMatch[2]}-${rescheduleDateTimeMatch[3]} ${rescheduleDateTimeMatch[4]}:${rescheduleDateTimeMatch[5]}:00`;
+
+				const duplicateAppointment = await pool.query(
+					`SELECT appointment_id
+					 FROM appointments
+					 WHERE patient_id = $1
+					 AND LOWER(TRIM(provider_name)) = LOWER(TRIM($2))
+					 AND appointment_date = $3::timestamp
+					 AND status <> 'CANCELLED'
+					 AND appointment_id <> $4
+					 LIMIT 1`,
+					[
+						pendingRescheduling.patient_id,
+						pendingRescheduling.provider_name,
+						proposedAppointmentDate,
+						pendingRescheduling.appointment_id
+					]
+				);
+
+				if (duplicateAppointment.rows.length > 0) {
+					pendingRescheduling.new_appointment_date = null;
+
+					return res.json({
+						reply:
+							`Another appointment (ID ${duplicateAppointment.rows[0].appointment_id}) already exists for this patient with the same provider at that date and time.\n\n` +
+							'Please provide a different date and time.'
+					});
+				}
+
+
+
+				pendingRescheduling.new_appointment_date =
+					`${rescheduleDateTimeMatch[1]}-${rescheduleDateTimeMatch[2]}-${rescheduleDateTimeMatch[3]} ${rescheduleDateTimeMatch[4]}:${rescheduleDateTimeMatch[5]}:00`;
+
+				req.aiAuditOutcome = 'PENDING';
+
+				return res.json({
+					reply:
+						'Please review the proposed appointment change:\n\n' +
+						`Appointment ID: ${pendingRescheduling.appointment_id}\n` +
+						`Patient: ${pendingRescheduling.patient_name}\n` +
+						`Provider: ${pendingRescheduling.provider_name}\n` +
+						`Current date and time: ${pendingRescheduling.old_appointment_date}\n` +
+						`New date and time: ${pendingRescheduling.new_appointment_date}\n\n` +
+						'Do you want to confirm this rescheduling? Reply YES to confirm or NO to keep the original appointment.'
+				});
+			}
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - START BOOKING
+			// ==========================================
+
+			const startAppointmentMatch = message.match(
+				/^\s*(?:book|schedule|create)\s+(?:an?\s+)?appointment\s+for\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s*[?.!]*$/i
+			);
+
+
+			if (startAppointmentMatch) {
+
+				// Prevent booking while appointment rescheduling is pending
+				if (pendingAppointmentReschedulings.has(req.user.user_id)) {
+					return res.json({
+						reply: 'You already have an appointment rescheduling in progress. Please complete or decline that confirmation before starting a new booking.'
+					});
+				}
+
+
+				// Prevent booking while appointment cancellation is pending
+				if (pendingAppointmentCancellations.has(req.user.user_id)) {
+						return res.json({
+								reply: 'You already have an appointment cancellation awaiting confirmation. Please complete or decline that confirmation before starting a new booking.'
+						});
+				}
+
+
+
+				// Prevent booking while appointment status update is pending
+				if (pendingAppointmentStatusUpdates.has(req.user.user_id)) {
+						return res.json({
+								reply: 'You already have an appointment status update awaiting confirmation. Please complete or decline that update before starting a new booking.'
+						});
+				}
+
+
+				const firstName = startAppointmentMatch[1];
+				const lastName = startAppointmentMatch[2];
+
+
+				let patients = await getPatientByNameForAI(
+					firstName,
+					lastName
+				);
+
+				// Filter patients based on the user's access permissions
+				const accessiblePatients = [];
+
+				for (const patient of patients) {
+					if (await hasPatientAccess(req.user, patient.patient_id)) {
+						accessiblePatients.push(patient);
+					}
+				}
+
+				patients = accessiblePatients;
+
+				if (patients.length === 0) {
+					req.aiAuditOutcome = 'FAILED';
+
+					return res.json({
+						reply: `No active patient found with name ${firstName} ${lastName}.`
+					});
+				}
+
+				if (patients.length > 1) {
+					return res.json({
+						reply: 'Multiple active patients found with that name. Please provide the patient ID.'
+					});
+				}
+
+				const patient = patients[0];
+
+				pendingAppointmentConfirmations.set(
+					req.user.user_id,					
+					{
+						patient_id: patient.patient_id,
+						patient_name: `${patient.first_name} ${patient.last_name}`,
+						appointment_type: null,
+						provider_name: null,
+						appointment_date: null,
+						reason: null,
+						last_activity_at: Date.now()
+					}
+										
+				);
+
+				return res.json({
+					reply: `I found ${patient.first_name} ${patient.last_name}. What type of appointment would you like to schedule?`
+				});
+			}
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - CANCEL PENDING BOOKING
+			// ==========================================
+
+			const pendingBookingCancellation =
+					pendingAppointmentConfirmations.get(req.user.user_id);
+
+
+
+
+
+
+			if (
+				pendingBookingCancellation &&
+				/^no[!.]*$/i.test(message.trim())
+			) {
+
+				req.aiAuditOutcome = 'DECLINED';
+
+				console.log('[AI AUDIT DEBUG - BOOKING DECLINED]', {
+					user_id: req.user.user_id,
+					conversation_id: req.body?.conversation_id,
+					outcome: req.aiAuditOutcome
+				});
+
+				pendingAppointmentConfirmations.delete(req.user.user_id);
+
+				return res.json({
+					reply: 'Appointment booking cancelled. No appointment was created.'
+				});
+			}
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - APPOINTMENT TYPE
+			// ==========================================
+
+			const pendingAppointment =
+					pendingAppointmentConfirmations.get(req.user.user_id);
+
+			if (
+					pendingAppointment &&
+					pendingAppointment.appointment_type === null &&
+					!startAppointmentMatch
+			) {
+
+					const appointmentType = message.trim();
+
+					if (
+							appointmentType.length > 100 ||
+							!/^[A-Za-z][A-Za-z\s'-]*$/.test(appointmentType)
+					) {
+							return res.json({
+									reply: 'Please provide a valid appointment type, such as Consultation or Follow-up.'
+							});
+					}
+
+					pendingAppointment.appointment_type = appointmentType;
+
+					return res.json({
+							reply: 'Which provider should this appointment be with? Please provide the provider name.'
+					});
+			}
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - PROVIDER
+			// ==========================================
+
+			const pendingProviderAppointment =
+					pendingAppointmentConfirmations.get(req.user.user_id);
+
+			if (
+					pendingProviderAppointment &&
+					pendingProviderAppointment.appointment_type !== null &&
+					pendingProviderAppointment.provider_name === null
+			) {
+
+					const providerName = message.trim();
+
+					if (
+							providerName.length > 150 ||
+							!/^[A-Za-z][A-Za-z\s.'-]*$/.test(providerName)
+					) {
+							return res.json({
+									reply: 'Please provide a valid provider name.'
+							});
+					}
+
+					pendingProviderAppointment.provider_name = providerName;
+
+					return res.json({
+							reply: 'What date and time would you like for the appointment? Please use YYYY-MM-DD HH:MM format.'
+					});
+			}
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - DATE AND TIME
+			// ==========================================
+
+			const pendingDateAppointment =
+					pendingAppointmentConfirmations.get(req.user.user_id);
+
+			if (
+					pendingDateAppointment &&
+					pendingDateAppointment.provider_name !== null &&
+					pendingDateAppointment.appointment_date === null
+			) {
+
+					const dateTimeMatch = message.trim().match(
+							/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/
+					);
+
+					if (!dateTimeMatch) {
+							return res.json({
+									reply: 'Invalid format. Please use YYYY-MM-DD HH:MM, for example 2026-12-15 14:30.'
+							});
+					}
+
+					const year = Number(dateTimeMatch[1]);
+					const month = Number(dateTimeMatch[2]);
+					const day = Number(dateTimeMatch[3]);
+					const hour = Number(dateTimeMatch[4]);
+					const minute = Number(dateTimeMatch[5]);
+
+					const appointmentDate = new Date(
+							year,
+							month - 1,
+							day,
+							hour,
+							minute
+					);
+
+					if (
+							appointmentDate.getFullYear() !== year ||
+							appointmentDate.getMonth() !== month - 1 ||
+							appointmentDate.getDate() !== day ||
+							appointmentDate.getHours() !== hour ||
+							appointmentDate.getMinutes() !== minute
+					) {
+							return res.json({
+									reply: 'That is not a valid calendar date or time. Please try again.'
+							});
+					}
+
+					if (appointmentDate.getTime() <= Date.now()) {
+							return res.json({
+									reply: 'The appointment must be scheduled for a future date and time. Please provide another date and time.'
+							});
+					}
+
+					pendingDateAppointment.appointment_date =
+							`${dateTimeMatch[1]}-${dateTimeMatch[2]}-${dateTimeMatch[3]} ${dateTimeMatch[4]}:${dateTimeMatch[5]}:00`;
+
+					return res.json({
+							reply: 'What is the reason for this appointment?'
+					});
+			}
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - REASON
+			// ==========================================
+
+			const pendingReasonAppointment =
+					pendingAppointmentConfirmations.get(req.user.user_id);
+
+			if (
+					pendingReasonAppointment &&
+					pendingReasonAppointment.appointment_date !== null &&
+					pendingReasonAppointment.reason === null
+			) {
+
+					const appointmentReason = message.trim();
+
+					if (
+							!appointmentReason ||
+							appointmentReason.length > 500
+					) {
+							return res.json({
+									reply: 'Please provide a reason for the appointment (maximum 500 characters).'
+							});
+					}
+
+					pendingReasonAppointment.reason = appointmentReason;
+
+					return res.json({
+							reply:
+									'Please review the appointment details:\n\n' +
+									`Patient: ${pendingReasonAppointment.patient_name}\n` +
+									`Appointment type: ${pendingReasonAppointment.appointment_type}\n` +
+									`Provider: ${pendingReasonAppointment.provider_name}\n` +
+									`Date and time: ${pendingReasonAppointment.appointment_date}\n` +
+									`Reason: ${pendingReasonAppointment.reason}\n\n` +
+									'Would you like me to create this appointment? Reply YES to confirm or NO to cancel.'
+					});
+			}
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT CREATION - CONFIRMATION
+			// ==========================================
+
+			const pendingConfirmationAppointment =
+					pendingAppointmentConfirmations.get(req.user.user_id);
+
+			if (
+					pendingConfirmationAppointment &&
+					pendingConfirmationAppointment.reason !== null
+			) {
+
+					const confirmation = message.trim().toLowerCase();
+
+					// User confirms appointment creation
+					if (/^yes[!.]*$/.test(confirmation)) {
+
+							req.aiAuditOutcome = 'FAILED';
+							const draft = pendingConfirmationAppointment;
+
+							// Recheck that the patient is active
+							const patient = await getPatientById(
+									draft.patient_id
+							);
+
+							if (!patient) {
+									pendingAppointmentConfirmations.delete(
+											req.user.user_id
+									);
+
+									return res.json({
+											reply: 'The patient is no longer active. Please start a new appointment booking.'
+									});
+							}
+
+							// Recheck patient access immediately before creating the appointment
+							if (!(await hasPatientAccess(req.user, draft.patient_id))) {
+								req.aiAuditOutcome = 'FAILED';
+
+								pendingAppointmentConfirmations.delete(req.user.user_id);
+
+								return res.status(404).json({
+									reply: 'The patient could not be found or is no longer accessible. No appointment was created.'
+								});
+							}
+
+							// Validate appointment details again
+							const dateError = validateAppointmentDate(
+									draft.appointment_date
+							);
+
+							if (dateError) {
+									return res.json({
+											reply: dateError
+									});
+							}
+
+							const textError = validateAppointmentTextFields({
+									appointment_type: draft.appointment_type,
+									provider_name: draft.provider_name,
+									reason: draft.reason
+							});
+
+							if (textError) {
+									return res.json({
+											reply: textError
+									});
+							}
+
+							// Recheck that appointment is still in the future
+							const appointmentTimestamp = new Date(
+									draft.appointment_date.replace(' ', 'T')
+							).getTime();
+
+							if (
+									!Number.isFinite(appointmentTimestamp) ||
+									appointmentTimestamp <= Date.now()
+							) {
+									return res.json({
+											reply: 'The appointment date and time must still be in the future. Please start a new booking.'
+									});
+							}
+
+
+							// Check for an existing appointment at the same date/time
+							const duplicateAppointment = await pool.query(
+								`SELECT appointment_id, status
+								 FROM appointments
+								 WHERE patient_id = $1
+								 AND LOWER(TRIM(provider_name)) = LOWER(TRIM($2))
+								 AND appointment_date = $3::timestamp
+								 AND status <> 'CANCELLED'
+								 LIMIT 1`,
+								[
+									draft.patient_id,
+									draft.provider_name,
+									draft.appointment_date
+								]
+							);
+
+							if (duplicateAppointment.rows.length > 0) {
+
+								pendingAppointmentConfirmations.delete(req.user.user_id);
+
+								return res.status(409).json({
+									reply: 'A non-cancelled appointment already exists for this patient with the same provider at that date and time. No duplicate appointment was created.',
+									existing_appointment_id:
+										duplicateAppointment.rows[0].appointment_id
+								});
+							}
+
+
+
+ 
+							// Create appointment using shared helper
+
+							const creationResult = await createAppointmentRecord({
+									patient_id: draft.patient_id,
+									appointment_date: draft.appointment_date,
+									appointment_type: draft.appointment_type,
+									provider_name: draft.provider_name,
+									status: 'SCHEDULED',
+									reason: draft.reason
+							});
+
+							//req.aiAuditOutcome = 'FAILED';
+
+							if (creationResult.statusCode !== 201) {
+
+									if (creationResult.statusCode === 404) {
+										return res.status(404).json({
+											reply: 'The active patient could not be found. The appointment was not created.'
+										});
+									}
+
+									return res.status(creationResult.statusCode).json({
+											reply: creationResult.body.error ||
+													'Appointment creation failed. No appointment was created.'
+									});
+							}
+
+							req.aiAuditOutcome = 'COMPLETED';
+
+							// Clear pending draft after successful insertion
+							pendingAppointmentConfirmations.delete(
+									req.user.user_id
+							);
+
+							return res.status(201).json({
+									reply: 'Appointment created successfully.',
+									appointment: creationResult.body.appointment
+							});
+					}
+
+					// User cancels appointment creation
+					if (/^no[!.]*$/.test(confirmation)) {
+
+							req.aiAuditOutcome = 'DECLINED';
+							
+							
+							console.log('[AI AUDIT DEBUG - BOOKING DECLINED]', {
+								user_id: req.user.user_id,
+								conversation_id: req.body?.conversation_id,
+								outcome: req.aiAuditOutcome
+							});
+							
+							pendingAppointmentConfirmations.delete(
+									req.user.user_id
+							);
+
+							return res.json({
+									reply: 'Appointment booking cancelled. No appointment was created.'
+							});
+					}
+
+					req.aiAuditOutcome = 'PENDING';
+					// Any other response requires explicit confirmation
+					return res.json({
+							reply: 'Please reply YES to create the appointment or NO to cancel it.'
+					});
+			}
+
+
+
+
+			// ==========================================
+			// PATIENT INFORMATION QUERY
+			// ==========================================
+
+			const patientInfoMatch = message.match(
+				/^\s*(?:what\s+is|tell\s+me|show)\s+([A-Za-z][A-Za-z'-]*\s+[A-Za-z][A-Za-z'-]*)['’]s\s+(date of birth|dob|gender|email|phone number|phone|contact information|contact details)\s*[?.!]*$/i
+			);
+
+			//if (patientInfoMatch) {
+
+			if (
+				patientInfoMatch &&
+				!/^\s*(?:what\s+is|tell\s+me|show)\s+patient\s+(?:number\s+)?(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:['\u2019]s)?\s+(?:date of birth|dob|gender|email|phone number|phone|contact information|contact details)\s*[?.!]*$/i.test(message)
+			) {
+	
+				const nameParts = patientInfoMatch[1].trim().split(/\s+/);
+				const firstName = nameParts[0];
+				const lastName = nameParts[1];
+
+				const requestedField = patientInfoMatch[2].toLowerCase();
+
+				let patients = await getPatientByNameForAI(
+					firstName,
+					lastName
+				);
+
+				// Return only patients this user is authorized to access
+				const accessiblePatients = [];
+
+				for (const patient of patients) {
+					if (await hasPatientAccess(req.user, patient.patient_id)) {
+						accessiblePatients.push(patient);
+					}
+				}
+
+				patients = accessiblePatients;
+
+
+
+				if (patients.length === 0) {
+					return res.json({
+						reply: `No active patient found with name ${firstName} ${lastName}.`
+					});
+				}
+
+				if (patients.length > 1) {
+					return res.json({
+						reply: 'Multiple patients found with this name. Please use a patient ID.',
+						patients: patients.map(patient => ({
+							patient_id: patient.patient_id,
+							first_name: patient.first_name,
+							last_name: patient.last_name
+						}))
+					});
+				}
+
+				const patient = patients[0];
+
+				const fieldMap = {
+					'date of birth': 'date_of_birth',
+					'dob': 'date_of_birth',
+					'gender': 'gender',
+					'email': 'email',
+					'phone': 'phone',
+					'phone number': 'phone',
+					'contact information': 'contact',
+					'contact details': 'contact'
+				};
+
+				const field = fieldMap[requestedField];
+
+				let information;
+
+				if (field === 'contact') {
+					information = {
+						email: patient.email,
+						phone: patient.phone
+					};
+				} else {
+					information = {
+						[field]: patient[field]
+					};
+				}
+
+				return res.json({
+					reply: 'Patient information retrieved successfully.',
+					patient_id: patient.patient_id,
+					patient_name: `${patient.first_name} ${patient.last_name}`,
+					information: information
+				});
+			}
+
+
+
+
+
+			// ==========================================
+			// PATIENT INFORMATION QUERY BY ID
+			// ==========================================
+
+
+			const patientInfoByIdMatch = message.match(
+				/^\s*(?:what\s+is|tell\s+me|show)\s+(?:the\s+)?patient\s+(?:with\s+)?(?:id\s*)?#?(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:['\u2019]s)?\s+(date of birth|dob|gender|email|phone number|phone|contact information|contact details)\s*[?.!]*$/i
+			);
+
+			//console.log('DEBUG AI message:', JSON.stringify(message));
+			//console.log('DEBUG patientInfoByIdMatch:', patientInfoByIdMatch);
+
+			if (patientInfoByIdMatch) {
+
+				//const patientId = patientInfoByIdMatch[1];
+				
+				const numberWords = {
+					zero: 0,
+					one: 1,
+					two: 2,
+					three: 3,
+					four: 4,
+					five: 5,
+					six: 6,
+					seven: 7,
+					eight: 8,
+					nine: 9,
+					ten: 10
+				};
+
+				const rawPatientId = patientInfoByIdMatch[1].toLowerCase();
+
+				const patientId = numberWords[rawPatientId] !== undefined
+					? numberWords[rawPatientId]
+					: Number(rawPatientId);
+
+				if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+					return res.json({
+						reply: 'Invalid patient ID.'
+					});
+				}
+				
+				
+				const requestedField = patientInfoByIdMatch[2].toLowerCase();
+
+				const patient = await getPatientById(patientId);
+
+				if (!patient || !(await hasPatientAccess(req.user, patientId))) {
+					return res.json({
+						reply: `No active patient found with ID ${patientId}.`
+					});
+				}
+
+				const fieldMap = {
+					'date of birth': 'date_of_birth',
+					'dob': 'date_of_birth',
+					'gender': 'gender',
+					'email': 'email',
+					'phone': 'phone',
+					'phone number': 'phone',
+					'contact information': 'contact',
+					'contact details': 'contact'
+				};
+
+				const field = fieldMap[requestedField];
+
+				let information;
+
+				if (field === 'contact') {
+					information = {
+						email: patient.email,
+						phone: patient.phone
+					};
+				} else {
+					information = {
+						[field]: patient[field]
+					};
+				}
+
+				return res.json({
+					reply: 'Patient information retrieved successfully.',
+					patient_id: patient.patient_id,
+					patient_name: `${patient.first_name} ${patient.last_name}`,
+					information: information
+				});
+			}
+
+
+
+
+			// ==========================================
+			// PATIENT LOOKUP INTENT
+			// ==========================================
+
+			const patientMatch = message.match(
+				/^\s*(?:find|get|show|retrieve|look\s+up|check)\s+(?:the\s+)?patient(?:\s+with)?(?:\s+number)?(?:\s+id)?\s*#?(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$|^\s*patient\s+(?:with\s+)?(?:number\s+)?(?:id\s*)?#?(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$/i
+			);
+
+			if (patientMatch) {
+
+				//const patientId = patientMatch[1] || patientMatch[2];				
+
+				const numberWords = {
+					zero: 0,
+					one: 1,
+					two: 2,
+					three: 3,
+					four: 4,
+					five: 5,
+					six: 6,
+					seven: 7,
+					eight: 8,
+					nine: 9,
+					ten: 10
+				};
+
+				const rawPatientId = (patientMatch[1] || patientMatch[2]).toLowerCase();
+
+				const patientId = numberWords[rawPatientId] !== undefined
+					? numberWords[rawPatientId]
+					: Number(rawPatientId);
+
+				if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+					return res.json({
+						reply: 'Invalid patient ID.'
+					});
+				}
+
+
+
+				const patient = await getPatientById(patientId);
+
+				if (!patient || !(await hasPatientAccess(req.user, patientId))) {
+					return res.json({
+						reply: `No active patient found with ID ${patientId}.`
+					});
+				}
+								
+				const patientReply = {
+					reply: 'Patient record retrieved successfully.',
+					patient: {
+						patient_id: patient.patient_id,
+						first_name: patient.first_name,
+						last_name: patient.last_name,
+						date_of_birth: patient.date_of_birth,
+						gender: patient.gender,
+						email: patient.email,
+						phone: patient.phone,
+						is_active: patient.is_active
+					}
+				};
+
+				// Save patient context for follow-up questions
+				await saveAIConversationTurn(
+					req.user.user_id,
+					conversation_id,
+					message.trim(),
+					JSON.stringify(patientReply)
+				);
+
+				return res.json(patientReply);
+
+
+			}
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP - CONVERSATION FOLLOW-UP
+			// ==========================================
+
+			const appointmentPronounMatch = message.match(
+				/^\s*(?:(?:show|find|get|retrieve|look\s+up|check)\s+)?(his|her|their)\s+appointments?\s*[?.!]*$/i
+			);
+
+
+			if (appointmentPronounMatch) {
+				const previousPatient = await getLastPatientFromAIConversation(
+					req.user.user_id,
+					conversation_id
+				);
+
+				if (!previousPatient) {
+					return res.json({
+						reply: "I couldn't identify which patient you mean. Please provide the patient's full name."
+					});
+				}
+
+				const patient = await getPatientById(previousPatient.patient_id);
+
+				if (
+					!patient ||
+					patient.is_active !== true ||
+					!(await hasPatientAccess(req.user, previousPatient.patient_id))
+				) {
+					return res.json({
+						reply: "The patient from the previous conversation could not be found or is inaccessible."
+					});
+				}
+
+				const requestedPronoun = appointmentPronounMatch[1].toLowerCase();
+				const patientGender = String(patient.gender || '').toLowerCase();
+
+				if (
+						(requestedPronoun === 'his' && patientGender !== 'male') ||
+						(requestedPronoun === 'her' && patientGender !== 'female')
+				) {
+						return res.json({
+								reply: "The pronoun does not match the patient's recorded gender. Please clarify which patient you mean, or use 'their' if appropriate."
+						});
+				}
+
+
+				const appointmentResult = await pool.query(
+					`SELECT appointment_id, appointment_date, appointment_type,
+							provider_name, status, reason, duration_minutes, appointment_end
+					 FROM appointments
+					 WHERE patient_id = $1
+					 ORDER BY appointment_date DESC`,
+					[patient.patient_id]
+				);
+
+				const appointmentReply = {
+					reply: appointmentResult.rows.length
+						? `Found ${appointmentResult.rows.length} appointment(s) for ${patient.first_name} ${patient.last_name}.`
+						: `No appointments found for ${patient.first_name} ${patient.last_name}.`,
+					patient: {
+						patient_id: patient.patient_id,
+						first_name: patient.first_name,
+						last_name: patient.last_name
+					},
+					appointments: appointmentResult.rows
+				};
+
+				await saveAIConversationTurn(
+					req.user.user_id,
+					conversation_id,
+					message.trim(),
+					JSON.stringify(appointmentReply)
+				);
+
+				return res.json(appointmentReply);
+			}
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY APPOINTMENT ID
+			// ==========================================
+
+			const appointmentIdMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:details|information)\s+for\s+)?appointment\s+(?:number\s+|id\s*#?\s*)?#?(-?\d+)\s*[?.!]*$/i
+			);
+
+			if (appointmentIdMatch) {
+
+					const appointmentId = Number(appointmentIdMatch[1]);
+
+					if (
+							!Number.isSafeInteger(appointmentId) ||
+							appointmentId <= 0
+					) {
+							return res.json({
+									reply: 'Invalid appointment ID.'
+							});
+					}
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									CASE
+											WHEN LENGTH(a.appointment_type) > 100
+											THEN LEFT(a.appointment_type, 100) || '...'
+											ELSE a.appointment_type
+									END AS appointment_type,
+									CASE
+											WHEN LENGTH(a.provider_name) > 100
+											THEN LEFT(a.provider_name, 100) || '...'
+											ELSE a.provider_name
+									END AS provider_name,
+									a.status,
+									CASE
+											WHEN LENGTH(a.reason) > 250
+											THEN LEFT(a.reason, 250) || '...'
+											ELSE a.reason
+									END AS reason
+							 FROM appointments a
+							 INNER JOIN patients p
+								ON p.patient_id = a.patient_id
+								AND p.is_active = TRUE
+							 WHERE a.appointment_id = $1`,
+							[appointmentId]
+					);
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No appointment found with ID ${appointmentId}.`
+							});
+					}
+
+					const appointment = result.rows[0];
+
+					// Verify the user has access to the patient linked to this appointment
+					if (!(await hasPatientAccess(req.user, appointment.patient_id))) {
+						return res.json({
+							reply: `No appointment found with ID ${appointmentId}.`
+						});
+					}
+
+					return res.json({
+							reply: 'Appointment retrieved successfully.',
+							patient_id: appointment.patient_id,
+							patient_name: `${appointment.first_name} ${appointment.last_name}`,
+							appointment: {
+									appointment_id: appointment.appointment_id,
+									appointment_date: appointment.appointment_date,
+									appointment_type: appointment.appointment_type,
+									provider_name: appointment.provider_name,
+									status: appointment.status,
+									reason: appointment.reason
+							}
+					});
+			}
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY DATE RANGE - ALL PATIENTS
+			// ==========================================
+
+			const appointmentDateRangeMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?appointments?\s+from\s+(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})\s*[?.!]*$/i
+			);
+
+			if (appointmentDateRangeMatch) {
+
+					const status = appointmentDateRangeMatch[1]
+							? appointmentDateRangeMatch[1].toUpperCase()
+							: null;
+
+					const startDate = appointmentDateRangeMatch[2];
+					const endDate = appointmentDateRangeMatch[3];
+
+					const startRange = getAppointmentDateRange(startDate);
+					const endRange = getAppointmentDateRange(endDate);
+
+					if (!startRange || !endRange || endDate < startDate) {
+							return res.json({
+									reply: 'Invalid date range. Please provide valid dates in YYYY-MM-DD format, with the end date on or after the start date.'
+							});
+					}
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									a.appointment_type,
+									a.provider_name,
+									a.status,
+									a.reason
+							 FROM appointments a
+							 INNER JOIN patients p
+									ON p.patient_id = a.patient_id
+									AND p.is_active = TRUE
+							 WHERE a.appointment_date >= $1
+									AND a.appointment_date < $2
+									AND ($3::text IS NULL OR a.status = $3)
+							 ORDER BY a.appointment_date ASC,
+									  a.appointment_id ASC
+							 LIMIT 50`,
+							[
+									startRange.startDate,
+									endRange.endDate,
+									status
+							]
+					);
+
+				   // Filter appointments to patients this user can access
+				   const accessibleAppointments = [];
+
+				   for (const appointment of result.rows) {
+					   if (await hasPatientAccess(req.user, appointment.patient_id)) {
+						   accessibleAppointments.push(appointment);
+					   }
+				   }
+
+				   result.rows = accessibleAppointments;
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No appointments found from ${startDate} to ${endDate}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							start_date: startDate,
+							end_date: endDate,
+							status: status,
+							appointment_count: result.rows.length,
+							appointments: result.rows
+					});
+			}
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY DATE - ALL PATIENTS
+			// ==========================================
+
+			const appointmentDateMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:(?:on|for|in)\s+)?(today|tomorrow|this\s+week|next\s+week|this\s+month|january|february|march|april|may|june|july|august|september|october|november|december|\d{4}-\d{2}-\d{2})\s*[?.!]*$/i
+			);
+
+			if (appointmentDateMatch) {
+
+					const status = appointmentDateMatch[1]
+							? appointmentDateMatch[1].toUpperCase()
+							: null;
+
+					const datePeriod = appointmentDateMatch[2];
+
+					const dateRange = getAppointmentDateRange(datePeriod);
+
+					if (!dateRange) {
+							return res.json({
+									reply: `Invalid appointment date or date range: ${datePeriod}.`
+							});
+					}
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									a.appointment_type,
+									a.provider_name,
+									a.status,
+									a.reason
+							 FROM appointments a
+							 INNER JOIN patients p
+									ON p.patient_id = a.patient_id
+									AND p.is_active = TRUE
+							 WHERE a.appointment_date >= $1
+									AND a.appointment_date < $2
+									AND ($3::text IS NULL OR a.status = $3)
+							 ORDER BY a.appointment_date ASC,
+									  a.appointment_id ASC
+							 LIMIT 50`,
+							[
+									dateRange.startDate,
+									dateRange.endDate,
+									status
+							]
+					);
+
+
+				   // Filter appointments to patients this user can access
+				   const accessibleAppointments = [];
+
+				   for (const appointment of result.rows) {
+					   if (await hasPatientAccess(req.user, appointment.patient_id)) {
+						   accessibleAppointments.push(appointment);
+					   }
+				   }
+
+				   result.rows = accessibleAppointments;
+
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No appointments found for ${datePeriod}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							date_period: datePeriod,
+							status: status,
+							appointment_count: result.rows.length,
+							appointments: result.rows
+					});
+			}
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PATIENT, PROVIDER AND TYPE
+			// ==========================================
+
+			const appointmentPatientProviderTypeMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})\s+appointments?\s+for\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s+with\s+(?:provider\s+)?(?:Dr\.?\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,3})\s*[?.!]*$/i
+			);
+
+			if (appointmentPatientProviderTypeMatch) {
+
+					const status = appointmentPatientProviderTypeMatch[1]
+							? appointmentPatientProviderTypeMatch[1].toUpperCase()
+							: null;
+
+					const appointmentType = appointmentPatientProviderTypeMatch[2].trim();
+					const firstName = appointmentPatientProviderTypeMatch[3];
+					const lastName = appointmentPatientProviderTypeMatch[4];
+					const providerName = appointmentPatientProviderTypeMatch[5].trim();
+
+					let patients = await getPatientByNameForAI(
+						firstName,
+						lastName
+					);
+
+					// Filter patients based on the user's access permissions
+					const accessiblePatients = [];
+
+					for (const patient of patients) {
+						if (await hasPatientAccess(req.user, patient.patient_id)) {
+							accessiblePatients.push(patient);
+						}
+					}
+
+					patients = accessiblePatients;
+
+					if (patients.length === 0) {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					if (patients.length > 1) {
+						return res.json({
+							reply: 'Multiple patients found with this name. Please use a patient ID to select the correct record.',
+							patients: patients.map(patient => ({
+								patient_id: patient.patient_id,
+								first_name: patient.first_name,
+								last_name: patient.last_name
+							}))
+						});
+					}
+
+					const patient = patients[0];
+
+
+					// Verify access to the patient before searching appointments
+					if (!(await hasPatientAccess(req.user, patient.patient_id))) {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+
+					const result = await pool.query(
+							`SELECT
+									appointment_id,
+									patient_id,
+									appointment_date,
+									appointment_type,
+									provider_name,
+									status,
+									reason
+							 FROM appointments
+							 WHERE patient_id = $1
+									AND appointment_type ILIKE '%' || $2 || '%'
+									AND provider_name ILIKE '%' || $3 || '%'
+									AND ($4::text IS NULL OR status = $4)
+							 ORDER BY appointment_date ASC,
+									  appointment_id ASC
+							 LIMIT 50`,
+							[
+									patient.patient_id,
+									appointmentType,
+									providerName,
+									status
+							]
+					);
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No ${appointmentType} appointments found for ${firstName} ${lastName} with provider ${providerName}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							patient_id: patient.patient_id,
+							patient_name: `${patient.first_name} ${patient.last_name}`,
+							appointment_type: appointmentType,
+							provider_name: providerName,
+							status: status,
+							appointment_count: result.rows.length,
+							appointments: result.rows
+					});
+			}
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PROVIDER AND TYPE
+			// ==========================================
+
+			const appointmentProviderTypeMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})\s+appointments?\s+with\s+(?:provider\s+)?(?:Dr\.?\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){1,3})\s*[?.!]*$/i
+			);
+
+			if (appointmentProviderTypeMatch) {
+
+					const status = appointmentProviderTypeMatch[1]
+							? appointmentProviderTypeMatch[1].toUpperCase()
+							: null;
+
+					const appointmentType = appointmentProviderTypeMatch[2].trim();
+					const providerName = appointmentProviderTypeMatch[3].trim();
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									a.appointment_type,
+									a.provider_name,
+									a.status,
+									a.reason
+							 FROM appointments a
+							 JOIN patients p
+									ON p.patient_id = a.patient_id
+							 WHERE p.is_active = TRUE
+									AND a.appointment_type ILIKE '%' || $1 || '%'
+									AND a.provider_name ILIKE '%' || $2 || '%'
+									AND ($3::text IS NULL OR a.status = $3)
+							 ORDER BY a.appointment_date ASC,
+									  a.appointment_id ASC
+							 LIMIT 50`,
+							[
+									appointmentType,
+									providerName,
+									status
+							]
+					);
+					
+					
+					// Filter appointments to patients this user can access
+					const accessibleAppointments = [];
+
+					for (const appointment of result.rows) {
+						if (await hasPatientAccess(req.user, appointment.patient_id)) {
+							accessibleAppointments.push(appointment);
+						}
+					}
+
+					result.rows = accessibleAppointments;
+					
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No ${appointmentType} appointments found with provider ${providerName}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							appointment_type: appointmentType,
+							provider_name: providerName,
+							status: status,
+							appointment_count: result.rows.length,
+							appointments: result.rows
+					});
+			}
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PATIENT AND TYPE
+			// ==========================================
+
+			const patientAppointmentTypeMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?!me\s+all\s+)(?:(scheduled|confirmed|cancelled)\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})\s+appointments?\s+for\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s*[?.!]*$/i
+			);
+
+			if (patientAppointmentTypeMatch) {
+
+					const status = patientAppointmentTypeMatch[1]
+							? patientAppointmentTypeMatch[1].toUpperCase()
+							: null;
+
+					const appointmentType = patientAppointmentTypeMatch[2].trim();
+					const firstName = patientAppointmentTypeMatch[3];
+					const lastName = patientAppointmentTypeMatch[4];
+
+
+					let patients = await getPatientByNameForAI(
+						firstName,
+						lastName
+					);
+
+					// Filter patients based on the user's access permissions
+					const accessiblePatients = [];
+
+					for (const patient of patients) {
+						if (await hasPatientAccess(req.user, patient.patient_id)) {
+							accessiblePatients.push(patient);
+						}
+					}
+
+					patients = accessiblePatients;
+
+					if (patients.length === 0) {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					if (patients.length > 1) {
+						return res.json({
+							reply: 'Multiple patients found with this name. Please use a patient ID to select the correct record.',
+							patients: patients.map(patient => ({
+								patient_id: patient.patient_id,
+								first_name: patient.first_name,
+								last_name: patient.last_name
+							}))
+						});
+					}
+
+					const patient = patients[0];
+
+					// Verify access to the patient before searching appointments
+					if (!(await hasPatientAccess(req.user, patient.patient_id))) {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					const result = await pool.query(
+							`SELECT
+									appointment_id,
+									patient_id,
+									appointment_date,
+									appointment_type,
+									provider_name,
+									status,
+									reason
+							 FROM appointments
+							 WHERE patient_id = $1
+									AND appointment_type ILIKE '%' || $2 || '%'
+									AND ($3::text IS NULL OR status = $3)
+							 ORDER BY appointment_date ASC,
+									  appointment_id ASC
+							 LIMIT 50`,
+							[
+									patient.patient_id,
+									appointmentType,
+									status
+							]
+					);
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No ${appointmentType} appointments found for ${firstName} ${lastName}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							patient_id: patient.patient_id,
+							patient_name: `${patient.first_name} ${patient.last_name}`,
+							appointment_type: appointmentType,
+							status: status,
+							appointment_count: result.rows.length,
+							appointments: result.rows
+					});
+			}
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY APPOINTMENT TYPE
+			// ==========================================
+
+			const appointmentTypeMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:me\s+)?(?:all\s+)?(?:(scheduled|confirmed|cancelled)\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})\s+appointments?\s*[?.!]*$/i
+			);
+
+			if (appointmentTypeMatch) {
+
+					const status = appointmentTypeMatch[1]
+							? appointmentTypeMatch[1].toUpperCase()
+							: null;
+
+					const appointmentType = appointmentTypeMatch[2].trim();
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									CASE
+											WHEN LENGTH(a.appointment_type) > 100
+											THEN LEFT(a.appointment_type, 100) || '...'
+											ELSE a.appointment_type
+									END AS appointment_type,
+									a.provider_name,
+									a.status,
+									CASE
+											WHEN LENGTH(a.reason) > 250
+											THEN LEFT(a.reason, 250) || '...'
+											ELSE a.reason
+									END AS reason
+							 FROM appointments a
+							 JOIN patients p
+									ON p.patient_id = a.patient_id
+							 WHERE p.is_active = TRUE
+									AND a.appointment_type ILIKE '%' || $1 || '%'
+									AND ($2::text IS NULL OR a.status = $2)
+							 ORDER BY a.appointment_date ASC,
+									  a.appointment_id ASC
+							 LIMIT 50`,
+							[
+									appointmentType,
+									status
+							]
+					);
+					
+					// Filter appointments to patients this user can access
+					const accessibleAppointments = [];
+
+					for (const appointment of result.rows) {
+						if (await hasPatientAccess(req.user, appointment.patient_id)) {
+							accessibleAppointments.push(appointment);
+						}
+					}
+
+					result.rows = accessibleAppointments;
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No ${appointmentType} appointments found${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							appointment_type: appointmentType,
+							status: status,
+							appointment_count: result.rows.length,
+							appointments: result.rows
+					});
+			}
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PATIENT AND PROVIDER
+			// ==========================================
+
+			const appointmentPatientProviderMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s+with\s+(?:provider\s+)?(?:Dr\.?\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,3})\s*[?.!]*$/i
+			);
+
+			if (appointmentPatientProviderMatch) {
+
+					const status = appointmentPatientProviderMatch[1]
+							? appointmentPatientProviderMatch[1].toUpperCase()
+							: null;
+
+					const firstName = appointmentPatientProviderMatch[2];
+					const lastName = appointmentPatientProviderMatch[3];
+					const providerName = appointmentPatientProviderMatch[4].trim();
+
+					let patients = await getPatientByNameForAI(
+						firstName,
+						lastName
+					);
+
+					// Filter patients based on the user's access permissions
+					const accessiblePatients = [];
+
+					for (const patient of patients) {
+						if (await hasPatientAccess(req.user, patient.patient_id)) {
+							accessiblePatients.push(patient);
+						}
+					}
+
+					patients = accessiblePatients;
+
+					if (patients.length === 0) {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					if (patients.length > 1) {
+						return res.json({
+							reply: 'Multiple patients found with this name. Please use a patient ID to select the correct record.',
+							patients: patients.map(patient => ({
+								patient_id: patient.patient_id,
+								first_name: patient.first_name,
+								last_name: patient.last_name
+							}))
+						});
+					}
+
+					const patient = patients[0];
+
+
+					// Verify access to the patient before searching appointments
+					if (!(await hasPatientAccess(req.user, patient.patient_id))) {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					const result = await pool.query(
+							`SELECT
+									appointment_id,
+									patient_id,
+									appointment_date,
+									CASE
+											WHEN LENGTH(appointment_type) > 100
+											THEN LEFT(appointment_type, 100) || '...'
+											ELSE appointment_type
+									END AS appointment_type,
+									CASE
+											WHEN LENGTH(provider_name) > 100
+											THEN LEFT(provider_name, 100) || '...'
+											ELSE provider_name
+									END AS provider_name,
+									status,
+									CASE
+											WHEN LENGTH(reason) > 250
+											THEN LEFT(reason, 250) || '...'
+											ELSE reason
+									END AS reason
+							 FROM appointments
+							 WHERE patient_id = $1
+									AND provider_name ILIKE '%' || $2 || '%'
+									AND ($3::text IS NULL OR status = $3)
+							 ORDER BY appointment_date ASC,
+									  appointment_id ASC
+							 LIMIT 10`,
+							[
+									patient.patient_id,
+									providerName,
+									status
+							]
+					);
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No appointments found for ${firstName} ${lastName} with provider ${providerName}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							patient_id: patient.patient_id,
+							patient_name: `${patient.first_name} ${patient.last_name}`,
+							provider_name: providerName,
+							appointments: result.rows
+					});
+			}
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PROVIDER NAME
+			// ==========================================
+
+			const appointmentProviderMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+(?:(?:provider\s+)(?:Dr\.?\s+)?|Dr\.?\s+)([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){1,3})\s*[?.!]*$/i
+			);
+
+			if (appointmentProviderMatch) {
+
+					const status = appointmentProviderMatch[1]
+							? appointmentProviderMatch[1].toUpperCase()
+							: null;
+
+					const providerName = appointmentProviderMatch[2].trim();
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									CASE
+											WHEN LENGTH(a.appointment_type) > 100
+											THEN LEFT(a.appointment_type, 100) || '...'
+											ELSE a.appointment_type
+									END AS appointment_type,
+									CASE
+											WHEN LENGTH(a.provider_name) > 100
+											THEN LEFT(a.provider_name, 100) || '...'
+											ELSE a.provider_name
+									END AS provider_name,
+									a.status,
+									CASE
+											WHEN LENGTH(a.reason) > 250
+											THEN LEFT(a.reason, 250) || '...'
+											ELSE a.reason
+									END AS reason
+							 FROM appointments a
+							 INNER JOIN patients p
+									ON p.patient_id = a.patient_id
+									AND p.is_active = TRUE
+							 WHERE a.provider_name ILIKE '%' || $1 || '%'
+									AND ($2::text IS NULL OR a.status = $2)
+							 ORDER BY a.appointment_date ASC,
+									  a.appointment_id ASC
+							 LIMIT 10`,
+							[
+									providerName,
+									status
+							]
+					);
+					
+					// Filter appointments to patients this user can access
+					const accessibleAppointments = [];
+
+					for (const appointment of result.rows) {
+						if (await hasPatientAccess(req.user, appointment.patient_id)) {
+							accessibleAppointments.push(appointment);
+						}
+					}
+
+					result.rows = accessibleAppointments;
+
+					if (result.rows.length === 0) {
+							return res.json({
+									reply: `No appointments found for provider ${providerName}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							provider_name: providerName,
+							appointments: result.rows
+					});
+			}
+
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP - INCOMPLETE PATIENT NAME
+			// ==========================================
+
+
+
+
+
+			const incompleteAppointmentNameMatch = message.match(
+				/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+(?:patient\s+)?([A-Za-z][A-Za-z'-]*)\s*[?.!]*$|^\s*(?:show|find|get)\s+([A-Za-z][A-Za-z'-]*)'s\s+appointments?\s*[?.!]*$/i
+			);
+
+				
+			if (
+				incompleteAppointmentNameMatch &&
+				!/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$/i.test(message)
+			) {
+				
+				return res.json({
+					reply: "Please provide the patient's full name or patient ID to look up appointments."
+				});
+			}
+
+
+
+
+
+
+
+
+
+
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PATIENT NAME
+			// ==========================================
+
+			const appointmentNameMatch = message.match(
+					/^\s*(?:(?:show|find|get|retrieve|look\s+up|check)\s+(?:me\s+)?(?:(scheduled|confirmed|cancelled)\s+)?(?:all\s+)?appointments?\s+(?:for|of)\s+(?:patient\s+)?([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)|(?:what|which)\s+appointments?\s+(?:does|do)\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\s+have|(?:show|find|get)\s+([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)'s\s+appointments?)(?:\s+from\s+(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})|\s+(?:in\s+)?(today|tomorrow|this\s+week|next\s+week|this\s+month|january|february|march|april|may|june|july|august|september|october|november|december))?\s*[?.!]*$/i
+			);
+
+
+			if (
+				appointmentNameMatch &&
+				!/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+(?:number\s+)?(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$/i.test(message)
+			) {
+
+				const firstName =
+						appointmentNameMatch[2] ||
+						appointmentNameMatch[4] ||
+						appointmentNameMatch[6];
+
+				const lastName =
+						appointmentNameMatch[3] ||
+						appointmentNameMatch[5] ||
+						appointmentNameMatch[7];
+
+				let patients = await getPatientByNameForAI(
+					firstName,
+					lastName
+				);
+
+				// Filter patients to records this user can access
+				const accessiblePatients = [];
+
+				for (const patient of patients) {
+					if (await hasPatientAccess(req.user, patient.patient_id)) {
+						accessiblePatients.push(patient);
+					}
+				}
+
+				patients = accessiblePatients;
+
+
+
+
+
+				if (patients.length === 0) {
+
+					// Only administrators may search inactive patients.
+					if (!req.user || req.user.role !== 'admin') {
+						return res.json({
+							reply: `No active patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					const inactiveResult =
+						await AI_AGENT_TOOL_HANDLERS.search_inactive_patient_by_name(
+							{
+								first_name: firstName,
+								last_name: lastName
+							},
+							req.user
+						);
+
+					if (!inactiveResult || inactiveResult.count === 0) {
+						return res.json({
+							reply: `No patient found with name ${firstName} ${lastName}.`
+						});
+					}
+
+					if (inactiveResult.count > 1) {
+						return res.json({
+							reply: 'Multiple inactive patients found with this name. Please use a patient ID to select the correct record.',
+							patients: inactiveResult.patients.map(patient => ({
+								patient_id: patient.patient_id,
+								first_name: patient.first_name,
+								last_name: patient.last_name,
+								is_active: false
+							}))
+						});
+					}
+
+					const historicalResult =
+						await AI_AGENT_TOOL_HANDLERS.list_inactive_patient_appointments(
+							{
+								patient_id: inactiveResult.patients[0].patient_id
+							},
+							req.user
+						);
+
+					let historicalAppointments = historicalResult.appointments || [];
+
+					const inactiveStatus = appointmentNameMatch[1]
+						? appointmentNameMatch[1].toUpperCase()
+						: null;
+
+					if (inactiveStatus) {
+						historicalAppointments = historicalAppointments.filter(
+							appointment => appointment.status === inactiveStatus
+						);
+					}
+
+					let inactiveDateRange = null;
+
+					if (appointmentNameMatch[8] && appointmentNameMatch[9]) {
+						const startDate = appointmentNameMatch[8];
+						const endDate = appointmentNameMatch[9];
+
+						const startRange = getAppointmentDateRange(startDate);
+						const endRange = getAppointmentDateRange(endDate);
+
+						if (!startRange || !endRange || endDate < startDate) {
+							return res.json({
+								reply: 'Invalid date range. Please provide valid dates in YYYY-MM-DD format, with the end date on or after the start date.'
+							});
+						}
+
+						inactiveDateRange = {
+							startDate: startRange.startDate,
+							endDate: endRange.endDate
+						};
+					} else {
+						inactiveDateRange = getAppointmentDateRange(
+							appointmentNameMatch[10]
+						);
+					}
+
+					if (inactiveDateRange) {
+						const startTime = new Date(inactiveDateRange.startDate).getTime();
+						const endTime = new Date(inactiveDateRange.endDate).getTime();
+
+						historicalAppointments = historicalAppointments.filter(appointment => {
+							const appointmentTime = new Date(
+								appointment.appointment_date
+							).getTime();
+
+							return appointmentTime >= startTime &&
+								appointmentTime < endTime;
+						});
+					}
+
+					return res.json({
+						reply: historicalAppointments.length > 0
+							? 'Historical appointments retrieved successfully. Read-only review.'
+							: 'No matching historical appointments found. Read-only review.',
+						...historicalResult,
+						count: historicalAppointments.length,
+						appointments: historicalAppointments
+					});
+				}
+
+
+
+
+				if (patients.length > 1) {
+					return res.json({
+						reply: 'Multiple patients found with this name. Please use a patient ID to select the correct record.',
+						patients: patients.map(patient => ({
+							patient_id: patient.patient_id,
+							first_name: patient.first_name,
+							last_name: patient.last_name
+						}))
+					});
+				}
+
+				const patient = patients[0];
+
+				const status = appointmentNameMatch[1]
+						? appointmentNameMatch[1].toUpperCase()
+						: null;
+
+
+
+
+				let dateRange = null;
+
+				// Handle an explicit date range
+				if (
+						appointmentNameMatch[8] &&
+						appointmentNameMatch[9]
+				) {
+
+						const startDate = appointmentNameMatch[8];
+						const endDate = appointmentNameMatch[9];
+
+						const startRange = getAppointmentDateRange(startDate);
+						const endRange = getAppointmentDateRange(endDate);
+
+						if (
+								!startRange ||
+								!endRange ||
+								endDate < startDate
+						) {
+								return res.json({
+										reply: 'Invalid date range. Please provide valid dates in YYYY-MM-DD format, with the end date on or after the start date.'
+								});
+						}
+
+						dateRange = {
+								startDate: startRange.startDate,
+								endDate: endRange.endDate
+						};
+
+				} else {
+
+						// Preserve existing relative-date behavior
+						const datePeriod = appointmentNameMatch[10];
+
+						dateRange = getAppointmentDateRange(datePeriod);
+				}
+
+
+
+				const result = await pool.query(
+					`SELECT
+						appointment_id,
+						appointment_date,
+						CASE
+							WHEN LENGTH(appointment_type) > 100
+							THEN LEFT(appointment_type, 100) || '...'
+							ELSE appointment_type
+						END AS appointment_type,
+						CASE
+							WHEN LENGTH(provider_name) > 100
+							THEN LEFT(provider_name, 100) || '...'
+							ELSE provider_name
+						END AS provider_name,
+						status,
+						CASE
+							WHEN LENGTH(reason) > 250
+							THEN LEFT(reason, 250) || '...'
+							ELSE reason
+						END AS reason
+					 FROM appointments
+					 WHERE patient_id = $1
+						AND ($2::text IS NULL OR status = $2)
+						AND ($3::timestamp IS NULL OR appointment_date >= $3)
+						AND ($4::timestamp IS NULL OR appointment_date < $4)
+						ORDER BY appointment_date ASC,
+								 appointment_id ASC
+						LIMIT 10`,
+						[
+							patient.patient_id,
+							status,
+							dateRange ? dateRange.startDate : null,
+							dateRange ? dateRange.endDate : null
+						]
+				);
+
+				if (result.rows.length === 0) {
+					return res.json({
+						reply: 'No appointments found for this patient.'
+					});
+				}
+
+				return res.json({
+					reply: 'Appointments retrieved successfully.',
+					patient_id: patient.patient_id,
+					patient_name: `${patient.first_name} ${patient.last_name}`,
+					appointments: result.rows
+				});
+			}
+
+
+
+
+
+
+
+			// ==========================================
+			// PATIENT LOOKUP BY EMAIL
+			// ==========================================
+
+			const patientEmailMatch = message.match(
+					/^\s*(?:find|get|show|retrieve|look\s+up|check)\s+(?:the\s+)?patient\s+(?:(?:by|with)\s+)?email\s*[:=]?\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\s*[?.!]*$/i
+			);
+
+			if (patientEmailMatch) {
+
+					const email = patientEmailMatch[1].trim();
+
+					let patients = await getPatientByEmailForAI(email);
+
+					// Filter patients to records this user can access
+					const accessiblePatients = [];
+
+					for (const patient of patients) {
+						if (await hasPatientAccess(req.user, patient.patient_id)) {
+							accessiblePatients.push(patient);
+						}
+					}
+
+					patients = accessiblePatients;
+
+					if (patients.length === 0) {
+							return res.json({
+									reply: `No active patient found with email ${email}.`
+							});
+					}
+
+					if (patients.length === 1) {
+							return res.json({
+									reply: 'Patient record retrieved successfully.',
+									patient: patients[0]
+							});
+					}
+
+					return res.json({
+							reply: 'Multiple patients found with this email.',
+							patients: patients
+					});
+			}
+
+
+			// ==========================================
+			// PATIENT LOOKUP BY PHONE
+			// ==========================================
+
+			const patientPhoneMatch = message.match(
+					/^\s*(?:find|get|show|retrieve|look\s+up|check)\s+(?:the\s+)?patient\s+(?:(?:by|with)\s+)?phone(?:\s+number)?\s*[:=]?\s*(\+?\d[\d\s().-]{5,}\d)\s*[?.!]*$/i
+			);
+
+			if (patientPhoneMatch) {
+
+					const phone = patientPhoneMatch[1].trim();
+
+					let patients = await getPatientByPhoneForAI(phone);
+
+					// Filter patients to records this user can access
+					const accessiblePatients = [];
+
+					for (const patient of patients) {
+						if (await hasPatientAccess(req.user, patient.patient_id)) {
+							accessiblePatients.push(patient);
+						}
+					}
+
+					patients = accessiblePatients;
+
+					if (patients.length === 0) {
+							return res.json({
+									reply: `No active patient found with phone number ${phone}.`
+							});
+					}
+
+					if (patients.length === 1) {
+							return res.json({
+									reply: 'Patient record retrieved successfully.',
+									patient: patients[0]
+							});
+					}
+
+					return res.json({
+							reply: 'Multiple patients found with this phone number.',
+							patients: patients
+					});
+			}
+
+
+
+
+
+
+			// ==========================================
+			// PATIENT LOOKUP BY DATE OF BIRTH
+			// ==========================================
+
+			const patientDOBMatch = message.match(
+					/^\s*(?:find|get|show|retrieve|look\s+up|check)\s+(?:the\s+)?patient\s+(?:(?:by|with)\s+)?(?:date\s+of\s+birth|dob)\s*[:=]?\s*(\d{4}-\d{2}-\d{2})\s*[?.!]*$/i
+			);
+
+			if (patientDOBMatch) {
+
+					const dob = patientDOBMatch[1];
+
+					let patients = await getPatientByDOBForAI(dob);
+
+					// Filter patients to records this user can access
+					const accessiblePatients = [];
+
+					for (const patient of patients) {
+						if (await hasPatientAccess(req.user, patient.patient_id)) {
+							accessiblePatients.push(patient);
+						}
+					}
+
+					patients = accessiblePatients;
+
+					if (patients.length === 0) {
+							return res.json({
+									reply: `No active patient found with date of birth ${dob}.`
+							});
+					}
+
+					if (patients.length === 1) {
+							return res.json({
+									reply: 'Patient record retrieved successfully.',
+									patient: patients[0]
+							});
+					}
+
+					return res.json({
+							reply: 'Multiple patients found with this date of birth. Please use a patient ID to select the correct record.',
+							patients: patients
+					});
+			}
+
+
+
+
+
+
+			// ==========================================
+                        // ADMIN-ONLY INACTIVE PATIENT HISTORICAL LOOKUP
+                        const inactivePatientMatch = message.match(
+                            /\b(?:find|search|show|get|retrieve|look\s+up|check)\s+(?:for\s+)?(?:the\s+)?(?:historical\s+)?(?:inactive|old|deactivated)\s+patient\s+(?:named\s+)?([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\b/i
+                        );
+
+                        if (inactivePatientMatch) {
+                            if (!req.user || req.user.role !== 'admin') {
+                                return res.status(403).json({
+                                    reply: 'Access denied. Only administrators can review inactive patient records.'
+                                });
+                            }
+
+                            const inactiveResult =
+                                await AI_AGENT_TOOL_HANDLERS.search_inactive_patient_by_name(
+                                    {
+                                        first_name: inactivePatientMatch[1],
+                                        last_name: inactivePatientMatch[2]
+                                    },
+                                    req.user
+                                );
+
+                            if (!inactiveResult || inactiveResult.count === 0) {
+                                return res.json({
+                                    reply: `No inactive patient found with name ${inactivePatientMatch[1]} ${inactivePatientMatch[2]}.`
+                                });
+                            }
+
+                            const inactivePatients = inactiveResult.patients;
+
+                            return res.json({
+                                reply: inactivePatients.map(patient =>
+                                    `Inactive patient found: ID ${patient.patient_id}, ${patient.first_name} ${patient.last_name}, DOB: ${patient.date_of_birth || 'Not available'}. Historical records are available for read-only review.`
+                                ).join('\n'),
+                                patients: inactivePatients
+                            });
+                        }
+			
+			
+			
+
+
+			
+			
+			
+			// PATIENT NAME LOOKUP INTENT
+			// ==========================================
+
+			const patientNameMatch = message.match(
+				/\b(?:find|get|show|retrieve|look\s+up|check)\s+(?:the\s+)?patient\s+(?:named\s+)?([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\b|\bpatient\s+(?:named\s+)?([A-Za-z][A-Za-z'-]*)\s+([A-Za-z][A-Za-z'-]*)\b/i
+			);
+						
+ 
+			//const patientNameMatch = message.match(
+			//	/\b(?:find|get|show|retrieve|look\s+up|check)\s+(?:the\s+)?(?:patient\s+)?(?!patient\b|id\b)([A-Za-z][A-Za-z'-]*)\s+(?!id\b)([A-Za-z][A-Za-z'-]*)\b/i
+			//);
+
+			//if (
+			//	patientNameMatch &&
+			//	!/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+number\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$/i.test(message)
+			//) {
+
+
+			if (
+				patientNameMatch &&
+				!/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+(?:number\s+)?(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$/i.test(message)
+			) {
+
+
+
+				const firstName = patientNameMatch[1] || patientNameMatch[3];
+				const lastName = patientNameMatch[2] || patientNameMatch[4];
+
+
+
+				let patients = await getPatientByNameForAI(
+					firstName,
+					lastName
+				);
+
+				// Filter patients to records this user can access
+				const accessiblePatients = [];
+
+				for (const patient of patients) {
+					if (await hasPatientAccess(req.user, patient.patient_id)) {
+						accessiblePatients.push(patient);
+					}
+				}
+
+				patients = accessiblePatients;
+
+				if (patients.length === 0) {
+					return res.json({
+						reply: `No active patient found with name ${firstName} ${lastName}.`
+					});
+				}
+
+				
+				
+				if (patients.length === 1) {
+						const patientReply = {
+								reply: 'Patient record retrieved successfully.',
+								patient: patients[0]
+						};
+
+						await saveAIConversationTurn(
+								req.user.user_id,
+								conversation_id,
+								message.trim(),
+								JSON.stringify(patientReply)
+						);
+
+						return res.json(patientReply);
+				}
+
+				
+				return res.json({
+					reply: 'Multiple patients found with this name. Please use a patient ID to select the correct record.',
+					patients: patients.map(patient => ({
+						patient_id: patient.patient_id,
+						first_name: patient.first_name,
+						last_name: patient.last_name
+					}))
+				});
+				
+				
+			}
+
+
+
+
+
+            // ==========================================
+            // AI APPOINTMENT LOOKUP INTENT
+            // ==========================================
+
+
+			// Handle appointment requests with a missing patient ID
+			const missingAppointmentIdMatch = message.match(
+				/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s*[?.!]*$/i
+			);
+
+			if (missingAppointmentIdMatch) {
+				return res.json({
+					reply: 'Please provide a patient ID.'
+				});
+			}
+
+
+
+			// Handle appointment requests with a non-numeric patient ID
+			const invalidAppointmentIdMatch = message.match(
+				/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+(?:with\s+)?(?:id\s*)?#?([A-Za-z][A-Za-z0-9_-]*)\s*[?.!]*$/i
+			);
+
+
+			if (
+				invalidAppointmentIdMatch &&
+				!/^(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)$/i.test(
+					invalidAppointmentIdMatch[1]
+				)
+			) {
+				return res.json({
+					reply: 'Invalid patient ID. Please provide a numeric patient ID.'
+				});
+			}
+
+
+			const appointmentMatch = message.match(
+				/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+(?:number\s+)?(?:with\s+)?(?:id\s*)?#?(-?\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:(?:in|on)\s+)?(today|tomorrow|this\s+week|next\s+week|this\s+month|january|february|march|april|may|june|july|august|september|october|november|december|\d{4}-\d{2}-\d{2}))?\s*[?.!]*$/i
+			);
+			
+
+			if (appointmentMatch) {
+
+				const numberWords = {
+					zero: 0,
+					one: 1,
+					two: 2,
+					three: 3,
+					four: 4,
+					five: 5,
+					six: 6,
+					seven: 7,
+					eight: 8,
+					nine: 9,
+					ten: 10
+				};
+
+				const rawPatientId = appointmentMatch[2].toLowerCase();
+
+				const patientId = numberWords[rawPatientId] !== undefined
+					? numberWords[rawPatientId]
+					: Number(rawPatientId);
+
+				// Validate patient ID
+				if (
+					!Number.isSafeInteger(patientId) ||
+					patientId <= 0
+				) {
+					return res.json({
+						reply: 'Invalid patient ID.'
+					});
+				}
+
+				// Check whether patient exists and is active
+				const patient = await getPatientById(patientId);
+
+				if (!patient) {
+					return res.json({
+						reply: `No active patient found with ID ${patientId}.`
+					});
+				}
+
+
+				// Verify the user has access to this patient
+				if (!(await hasPatientAccess(req.user, patientId))) {
+					return res.json({
+						reply: `No active patient found with ID ${patientId}.`
+					});
+				}
+
+
+				// Optional appointment status filter
+				 
+
+				 	 
+                const status = appointmentMatch[1]
+                    ? appointmentMatch[1].toUpperCase()
+                    : null;
+
+
+				const dateRange = getAppointmentDateRange(
+					appointmentMatch[3]
+				);
+
+
+                // Retrieve appointments
+                const result = await pool.query(
+                    `SELECT
+						appointment_id,
+						appointment_date,
+						CASE
+							WHEN LENGTH(appointment_type) > 100
+							THEN LEFT(appointment_type, 100) || '...'
+							ELSE appointment_type
+						END AS appointment_type,
+						CASE
+							WHEN LENGTH(provider_name) > 100
+							THEN LEFT(provider_name, 100) || '...'
+							ELSE provider_name
+						END AS provider_name,
+						status,
+						CASE
+							WHEN LENGTH(reason) > 250
+							THEN LEFT(reason, 250) || '...'
+							ELSE reason
+						END AS reason
+					FROM appointments
+					WHERE patient_id = $1
+						AND ($2::text IS NULL OR status = $2)
+						AND ($3::timestamp IS NULL OR appointment_date >= $3)
+						AND ($4::timestamp IS NULL OR appointment_date < $4)
+						ORDER BY appointment_date ASC,
+								 appointment_id ASC
+					LIMIT 10`,
+						[
+							patientId,
+							status,
+							dateRange ? dateRange.startDate : null,
+							dateRange ? dateRange.endDate : null
+						]
+                );
+
+                if (result.rows.length === 0) {
+                    return res.json({
+                        reply: 'No appointments found for this patient.'
+                    });
+                }
+
+                return res.json({
+                    reply: 'Appointments retrieved successfully.',
+                    patient_id: patient.patient_id,
+                    patient_name: `${patient.first_name} ${patient.last_name}`,
+                    appointments: result.rows
+                });
+            }
+
+
+
+
+
+
+
+
+			// ==========================================
+			// GEMINI AI AGENT
+			// ==========================================
+
+			if (process.env.ENABLE_GEMINI_AGENT !== 'true') {
+				return res.json({
+					reply:
+						'The AI Agent is currently disabled. ' +
+						'Existing patient and appointment operations remain available.'
+				});
+			}
+
+			const previousContents = await getAIConversationContents(
+				req.user.user_id,
+				conversation_id
+			);
+
+			const agentReply = await runGeminiAIAgent(
+				message.trim(),
+				previousContents,
+				req.user
+			);
+
+			await saveAIConversationTurn(
+				req.user.user_id,
+				conversation_id,
+				message.trim(),
+				agentReply
+			);
+
+			return res.json({
+				reply: agentReply
+			});
+
+
+        } catch (error) {
+
+            console.error('AI chat error:', error);
+
+            res.status(502).json({
+                error: 'Unable to generate AI response'
+            });
+
+        }
+    }
+);
+
+
+
+
+
+const validateRequest = (req, res, next) => {
+    const errors = validationResult(req);
+
+    if (!errors.isEmpty()) {
+        return res.status(400).json({
+            success: false,
+            message: 'Validation failed',
+            errors: errors.array()
+        });
+    }
+
+    next();
+};
+
+
+
+// ==========================================
+// RBAC TEST API 1 - ADMIN ONLY
+// ==========================================
+
+app.get(
+    '/auth/admin-test',
+    authenticateToken,
+    authorizeRoles('admin'),
+    (req, res) => {
+        res.status(200).json({
+            message: 'Admin access granted',
+            user: req.user
+        });
+    }
+);
+
+
+// ==========================================
+// RBAC TEST API 2 - DOCTOR OR NURSE
+// ==========================================
+
+app.get(
+    '/auth/clinical-test',
+    authenticateToken,
+    authorizeRoles('doctor', 'nurse'),
+    (req, res) => {
+        res.status(200).json({
+            message: 'Clinical access granted',
+            user: req.user
+        });
+    }
+);
+
+
+
+// ==========================================
+// AUTH API 3 - GET LOGGED-IN USER PROFILE
+// ==========================================
+
+app.get('/auth/me', authenticateToken, async (req, res) => {
+
+    try {
+
+        const result = await pool.query(
+            `SELECT user_id, full_name, email, role, is_active, created_at
+             FROM app_users
+             WHERE user_id = $1
+             AND is_active = TRUE`,
+            [req.user.user_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'User not found or inactive'
+            });
+        }
+
+        res.status(200).json({
+            message: 'Authenticated successfully',
+            user: result.rows[0]
+        });
+
+    } catch (error) {
+
+        console.error('Profile error:', error);
+
+        res.status(500).json({
+            message: 'Unable to retrieve user profile'
+        });
+    }
+});
+
+
+
+
+// Test database connection
+app.get('/health', async (req, res) => {
+    try {
+        const result = await pool.query(
+            'SELECT NOW() AS database_time'
+        );
+
+        res.json({
+            status: 'Connected',
+            database_time: result.rows[0].database_time
+        });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+
+
+// ======================================
+// patients
+// ======================================
+// Get all patients
+app.get(
+    '/api/patients',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const result = await pool.query(
+				`SELECT p.*
+				 FROM patients p
+				 WHERE p.is_active = TRUE
+				   AND (
+					   $1 = 'admin'
+					   OR EXISTS (
+						   SELECT 1
+						   FROM patient_user_assignments a
+						   WHERE a.patient_id = p.patient_id
+							 AND a.user_id = $2
+							 AND a.assignment_role = $1
+							 AND a.is_active = TRUE
+					   )
+				   )
+				 ORDER BY p.patient_id`,
+				[req.user.role, req.user.user_id]
+			);
+
+            res.json(result.rows);
+
+        } catch (error) {
+            console.error('Get all patients error:', error);
+
+            res.status(500).json({
+                success: false,
+                message: 'Unable to retrieve patients'
+            });
+        }
+    }
+);
+
+
+
+// Get ONE patient
+app.get(
+    '/api/patients/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+			
+			if (!(await hasPatientAccess(req.user, req.params.id))) {
+				return res.status(404).json({
+					success: false,
+					message: 'Patient not found'
+				});
+			}
+			
+			
+			const patient = await getPatientById(req.params.id);
+
+			if (!patient) {
+				return res.status(404).json({
+					success: false,
+					message: 'Patient not found'
+				});
+			}
+
+			res.json({
+				success: true,
+				patient: patient
+			});			
+
+
+
+
+
+        } catch (error) {
+            console.error('Get patient error:', error);
+
+            res.status(500).json({
+                success: false,
+                message: 'Unable to retrieve patient'
+            });
+        }
+    }
+);
+
+
+
+// Add patient
+app.post(
+    '/api/patients',
+	authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+	
+    [
+        body('first_name')
+            .trim()
+            .notEmpty()
+            .withMessage('First name is required'),
+
+        body('last_name')
+            .trim()
+            .notEmpty()
+            .withMessage('Last name is required'),
+
+        body('date_of_birth')
+            .notEmpty()
+            .withMessage('Date of birth is required')
+            .isISO8601()
+            .withMessage('Enter a valid date (YYYY-MM-DD)'),
+
+        body('gender')
+            .optional({ checkFalsy: true })
+            .trim(),
+
+        body('email')
+            .optional({ checkFalsy: true })
+            .isEmail()
+            .withMessage('Enter a valid email address'),
+
+        body('phone')
+            .optional({ checkFalsy: true })
+            .trim()
+    ],
+
+    validateRequest,
+    async (req, res) => {
+        let client;
+        let transactionStarted = false;
+
+        try {
+            client = await pool.connect();
+
+            await client.query('BEGIN');
+            transactionStarted = true;
+
+            const {
+                first_name,
+                last_name,
+                date_of_birth,
+                gender,
+                email,
+                phone
+            } = req.body;
+
+            // Create the patient
+            const result = await client.query(
+                `INSERT INTO patients
+                (first_name, last_name, date_of_birth,
+                 gender, email, phone)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                RETURNING *`,
+                [
+                    first_name,
+                    last_name,
+                    date_of_birth,
+                    gender,
+                    email,
+                    phone
+                ]
+            );
+
+            const newPatient = result.rows[0];
+
+            // Automatically assign the patient to the
+            // doctor or nurse who created the patient.
+            if (['doctor', 'nurse'].includes(req.user.role)) {
+
+                await client.query(
+                    `INSERT INTO patient_user_assignments
+                    (patient_id, user_id, assignment_role)
+                    VALUES ($1, $2, $3)`,
+                    [
+                        newPatient.patient_id,
+                        req.user.user_id,
+                        req.user.role
+                    ]
+                );
+            }
+
+            await client.query('COMMIT');
+            transactionStarted = false;
+
+            res.status(201).json({
+                message: 'Patient registered successfully',
+                patient: newPatient
+            });
+
+        } catch (error) {
+
+            if (client && transactionStarted) {
+                try {
+                    await client.query('ROLLBACK');
+                } catch (rollbackError) {
+                    console.error(
+                        'Patient registration rollback error:',
+                        rollbackError
+                    );
+                }
+            }
+
+            console.error('Patient registration error:', error);
+
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'A patient with this email already exists'
+                });
+            }
+
+            res.status(500).json({
+                success: false,
+                message: 'Patient registration failed'
+            });
+
+        } finally {
+            if (client) {
+                client.release();
+            }
+        }
+    }
+);
+
+
+
+
+// Update patient
+app.put(
+    '/api/patients/:id',
+	
+	authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+	
+    [
+        param('id')
+            .isInt({ min: 1 })
+            .withMessage('Valid patient ID is required'),
+
+        body('first_name')
+            .trim()
+            .notEmpty()
+            .withMessage('First name is required'),
+
+        body('last_name')
+            .trim()
+            .notEmpty()
+            .withMessage('Last name is required'),
+
+        body('date_of_birth')
+            .notEmpty()
+            .withMessage('Date of birth is required')
+            .isISO8601()
+            .withMessage('Enter a valid date (YYYY-MM-DD)'),
+
+        body('gender')
+            .optional({ checkFalsy: true })
+            .trim(),
+
+        body('email')
+            .optional({ checkFalsy: true })
+            .isEmail()
+            .withMessage('Enter a valid email address'),
+
+        body('phone')
+            .optional({ checkFalsy: true })
+            .trim()
+    ],
+    validateRequest,
+    async (req, res) => {
+        try {
+			
+			
+            if (!(await hasPatientAccess(req.user, req.params.id))) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Patient not found'
+                });
+            }
+			
+			
+            const {
+                first_name,
+                last_name,
+                date_of_birth,
+                gender,
+                email,
+                phone
+            } = req.body;
+
+            const result = await pool.query(
+                `UPDATE patients
+                 SET first_name = $1,
+                     last_name = $2,
+                     date_of_birth = $3,
+                     gender = $4,
+                     email = $5,
+                     phone = $6
+                 WHERE patient_id = $7
+				 AND is_active = TRUE
+                 RETURNING *`,
+                [
+                    first_name,
+                    last_name,
+                    date_of_birth,
+                    gender || null,
+                    email || null,
+                    phone || null,
+                    req.params.id
+                ]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Patient not found'
+                });
+            }
+
+            res.json({
+                success: true,
+                message: 'Patient updated successfully',
+                patient: result.rows[0]
+            });
+
+        } catch (error) {
+            console.error('Patient update error:', error);
+
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'A patient with this email already exists'
+                });
+            }
+
+            res.status(500).json({
+                success: false,
+                message: 'Patient update failed'
+            });
+        }
+    }
+);
+
+
+
+// Soft delete patient
+app.delete(
+    '/api/patients/:id',
+
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+
+    [
+        param('id')
+            .isInt({ min: 1 })
+            .withMessage('Valid patient ID is required')
+    ],
+
+    validateRequest,
+
+    async (req, res) => {
+        try {
+			
+            if (!(await hasPatientAccess(req.user, req.params.id))) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Patient not found'
+                });
+            }
+			
+            const result = await pool.query(
+                `UPDATE patients
+                 SET is_active = FALSE
+                 WHERE patient_id = $1
+                 AND is_active = TRUE
+                 RETURNING *`,
+                [req.params.id]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    message: 'Active patient not found'
+                });
+            }
+
+            res.json({
+                message: 'Patient deactivated successfully',
+                patient: result.rows[0]
+            });
+
+        } catch (error) {
+            console.error('Patient deactivation error:', error);
+
+            res.status(500).json({
+                error: 'Patient deactivation failed'
+            });
+        }
+    }
+);
+
+
+
+// ======================================
+// Start - Appointments
+// ======================================
+
+
+
+// ======================================
+// APPOINTMENT DURATION DEFAULTS
+// ======================================
+
+const APPOINTMENT_DURATION_DEFAULTS = {
+    'consultation': 30,
+    'follow-up': 20,
+    'nurse follow-up': 20
+};
+
+function getDefaultAppointmentDuration(appointmentType) {
+    if (typeof appointmentType !== 'string') {
+        return 30;
+    }
+
+    const normalizedType = appointmentType.trim().toLowerCase();
+
+    return APPOINTMENT_DURATION_DEFAULTS[normalizedType] ?? 30;
+}
+
+
+
+function validateAppointmentTextFields({
+    appointment_type,
+    provider_name,
+    reason
+}) {
+    const fields = [
+        { name: 'appointment_type', value: appointment_type, maxLength: 100 },
+        { name: 'provider_name', value: provider_name, maxLength: 150 },
+        { name: 'reason', value: reason, maxLength: 500 }
+    ];
+
+    for (const field of fields) {
+        if (field.value === undefined || field.value === null) {
+            continue;
+        }
+
+        if (typeof field.value !== 'string') {
+            return `${field.name} must be a string`;
+        }
+
+        if (field.value.length > field.maxLength) {
+            return `${field.name} cannot exceed ${field.maxLength} characters`;
+        }
+    }
+
+    return null;
+}
+
+
+function validateAppointmentDate(appointment_date) {
+    if (!appointment_date) {
+        return 'appointment_date is required';
+    }
+
+    if (typeof appointment_date !== 'string') {
+        return 'A valid appointment date is required';
+    }
+
+    const timestamp = Date.parse(appointment_date);
+
+    if (isNaN(timestamp)) {
+        return 'A valid appointment date is required';
+    }
+
+    const dateParts = appointment_date.match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+    if (dateParts) {
+        const year = Number(dateParts[1]);
+        const month = Number(dateParts[2]);
+        const day = Number(dateParts[3]);
+
+        const daysInMonth = new Date(year, month, 0).getDate();
+
+        if (month < 1 || month > 12 || day < 1 || day > daysInMonth) {
+            return 'Invalid calendar date';
+        }
+    }
+
+    return null;
+}
+
+
+function validateAppointmentStatus(status, defaultStatus = 'SCHEDULED') {
+
+    const allowedStatuses = [
+        'SCHEDULED',
+        'CONFIRMED',
+        'CANCELLED',
+        'COMPLETED',
+        'NO_SHOW'
+    ];
+
+    const appointmentStatus = status
+        ? String(status).trim().toUpperCase()
+        : defaultStatus;
+
+    if (!allowedStatuses.includes(appointmentStatus)) {
+        return {
+            error: 'Invalid appointment status',
+            allowedStatuses
+        };
+    }
+
+
+    return {
+        error: null,
+        value: appointmentStatus
+    };
+}
+
+
+
+//Create Appointment Registration API
+// Postman
+// POST  ::  http://localhost:3000/api/appointments
+// {
+//    "patient_id": 1,
+//    "appointment_date": "2026-12-17T11:20:00",
+//    "appointment_type": "Overlap Test",
+//    "provider_name": "Dr. John Smith",
+//    "duration_minutes": 20,
+//    "reason": "Temporary overlap protection test"
+//}
+
+app.post(
+    '/api/appointments',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+		
+		
+    try {
+
+        // Verify that the requesting user has access to this patient
+        if (
+            !(await hasPatientAccess(
+                req.user,
+                req.body.patient_id
+            ))
+        ) {
+            return res.status(404).json({
+                success: false,
+                message: 'Patient not found'
+            });
+        }
+
+        const result = await createAppointmentRecord(req.body);
+
+        return res.status(result.statusCode).json(result.body);
+
+    } catch (error) {
+
+        console.error('Create appointment endpoint error:', error);
+
+        return res.status(500).json({
+            error: 'Appointment creation failed'
+        });
+    }
+
+	 
+});
+
+
+
+//GET all appointments API
+
+app.get(
+    '/api/appointments',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT
+				a.appointment_id,
+				a.patient_id,
+				p.first_name,
+				p.last_name,
+				a.appointment_date,
+				a.appointment_type,
+				a.duration_minutes,
+				a.appointment_end,
+				a.provider_name,
+				a.status,
+				a.reason
+             FROM appointments a
+             JOIN patients p
+                ON a.patient_id = p.patient_id
+             WHERE p.is_active = TRUE
+               AND (
+                    $1 = 'admin'
+                    OR EXISTS (
+                        SELECT 1
+                        FROM patient_user_assignments assignment
+                        WHERE assignment.patient_id = p.patient_id
+                          AND assignment.user_id = $2
+                          AND assignment.assignment_role = $1
+                          AND assignment.is_active = TRUE
+                    )
+               )
+             ORDER BY a.appointment_date ASC, a.appointment_id ASC`,
+            [req.user.role, req.user.user_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve appointments'
+        });
+    }
+});
+
+
+
+// GET ONE PATIENT'S APPOINTMENTS API
+// POSTMAN
+// GET ::  http://localhost:3000/api/patients/1/appointments?limit=10&offset=10
+// GET ::  http://localhost:3000/api/patients/1/appointments?status=CONFIRMED
+// GET ::  http://localhost:3000/api/patients/1/appointments?status=CANCELLED&limit=2&offset=0
+// GET ::  http://localhost:3000/api/patients/1/appointments?limit=5&offset=0&sortOrder=DESC
+
+app.get(
+    '/api/patients/:id/appointments',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+
+            const patientId_tmp = req.params.id;
+
+            // Validate patient ID
+            if (!/^[1-9]\d*$/.test(patientId_tmp)) {
+                return res.status(400).json({
+                    error: 'Invalid patient ID'
+                });
+            }
+
+            const patientId = Number(patientId_tmp);
+
+            // Validate safe integer
+            if (!Number.isSafeInteger(patientId)) {
+                return res.status(400).json({
+                    error: 'Invalid patient ID'
+                });
+            }
+			
+			
+			
+			// Check whether patient exists and is active
+			const patient = await getPatientById(patientId);
+
+			if (!patient) {
+				return res.status(404).json({
+					error: 'Patient not found'
+				});
+			}
+				
+			
+            // Verify assignment-based patient access
+            if (
+                !(await hasPatientAccess(
+                    req.user,
+                    patientId
+                ))
+            ) {
+                return res.status(404).json({
+                    error: 'Patient not found'
+                });
+            }			
+
+
+            // Pagination and sorting
+            const limit = Number(req.query.limit ?? 10);
+            const offset = Number(req.query.offset ?? 0);
+            const sortOrder = (req.query.sortOrder ?? 'ASC').toUpperCase();
+
+            const status = req.query.status?.toUpperCase();
+
+            // Validate limit
+            if (
+                !Number.isInteger(limit) ||
+                limit <= 0 ||
+                limit > 100
+            ) {
+                return res.status(400).json({
+                    error: 'Limit must be between 1 and 100'
+                });
+            }
+
+            // Validate offset
+            if (!Number.isInteger(offset) || offset < 0) {
+                return res.status(400).json({
+                    error: 'Offset must be a non-negative integer'
+                });
+            }
+
+            // Validate sort order
+            if (!['ASC', 'DESC'].includes(sortOrder)) {
+                return res.status(400).json({
+                    error: 'sortOrder must be ASC or DESC'
+                });
+            }
+
+            // Validate appointment status
+			if (
+				status &&
+				!['SCHEDULED', 'CONFIRMED', 'CANCELLED', 'COMPLETED', 'NO_SHOW'].includes(status)
+			) {
+				return res.status(400).json({
+					error: 'Invalid appointment status'
+				});
+			}
+
+
+            // Retrieve patient appointments
+            const result = await pool.query(
+                `SELECT *
+                 FROM appointments
+                 WHERE patient_id = $1
+                 AND ($2::text IS NULL OR status = $2)
+                 ORDER BY appointment_date ${sortOrder},
+                          appointment_id ${sortOrder}
+                 LIMIT $3 OFFSET $4`,
+                [patientId, status || null, limit, offset]
+            );
+
+            res.json(result.rows);
+
+        } catch (error) {
+            console.error(error);
+            res.status(500).json({
+                error: 'Unable to retrieve patient appointments'
+            });
+        }
+    }
+);
+
+
+
+
+
+// ==========================================
+// GET APPOINTMENT BY ID API
+// ==========================================
+// POSTMAN
+// GET :: http://localhost:3000/api/appointments/29
+
+app.get(
+    '/api/appointments/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+
+        const appointmentId = Number(req.params.id);
+
+        if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid appointment ID'
+            });
+        }
+
+        try {
+            const result = await pool.query(
+                `SELECT
+                    a.appointment_id,
+                    a.patient_id,
+                    p.first_name,
+                    p.last_name,
+                    a.appointment_date,
+                    a.appointment_type,
+                    a.duration_minutes,
+                    a.appointment_end,
+                    a.provider_name,
+                    a.status,
+                    a.reason
+                 FROM appointments a
+                 JOIN patients p
+                    ON a.patient_id = p.patient_id
+                    AND p.is_active = TRUE
+                 WHERE a.appointment_id = $1`,
+                [appointmentId]
+            );
+
+
+			
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    error: 'Appointment not found'
+                });
+            }
+
+            // Verify assignment-based patient access
+            if (
+                !(await hasPatientAccess(
+                    req.user,
+                    result.rows[0].patient_id
+                ))
+            ) {
+                return res.status(404).json({
+                    error: 'Appointment not found'
+                });
+            }
+
+            res.status(200).json(result.rows[0]);
+			
+
+        } catch (error) {
+            console.error('Get appointment by ID error:', error);
+
+            res.status(500).json({
+                error: 'Unable to retrieve appointment'
+            });
+        }
+    }
+);
+
+
+
+
+
+
+// ==========================================
+// API for - UPDATE APPOINTMENT DURATION for specified AppointmentID
+// ==========================================
+//PATCH :: http://localhost:3000/api/appointments/24/duration
+//{
+//    "duration_minutes": 40
+//}
+
+
+app.patch(
+    '/api/appointments/:id/duration',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+
+        const appointmentId = Number(req.params.id);
+        const { duration_minutes } = req.body;
+
+        // Validate appointment ID
+        if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid appointment ID'
+            });
+        }
+
+        // Validate duration
+        if (
+            !Number.isInteger(duration_minutes) ||
+            duration_minutes < 1 ||
+            duration_minutes > 1440
+        ) {
+            return res.status(400).json({
+                error: 'Duration must be a whole number between 1 and 1440 minutes'
+            });
+        }
+
+
+
+        try {
+
+            // Verify that the appointment exists and its patient is active
+            const appointmentAccessResult = await pool.query(
+                `SELECT a.patient_id
+                 FROM appointments a
+                 JOIN patients p
+                    ON a.patient_id = p.patient_id
+                 WHERE a.appointment_id = $1
+                   AND p.is_active = TRUE`,
+                [appointmentId]
+            );
+
+            if (appointmentAccessResult.rows.length === 0) {
+                return res.status(404).json({
+                    error: 'Appointment not found'
+                });
+            }
+
+            // Verify assignment-based patient access
+            if (
+                !(await hasPatientAccess(
+                    req.user,
+                    appointmentAccessResult.rows[0].patient_id
+                ))
+            ) {
+                return res.status(404).json({
+                    error: 'Appointment not found'
+                });
+            }
+
+            const result = await pool.query(
+                `UPDATE appointments
+                 SET duration_minutes = $1
+                 WHERE appointment_id = $2
+                   AND status NOT IN ('COMPLETED', 'NO_SHOW', 'CANCELLED')
+                   AND EXISTS (
+                       SELECT 1
+                       FROM patients p
+                       WHERE p.patient_id = appointments.patient_id
+                         AND p.is_active = TRUE
+                   )
+                 RETURNING *`,
+                [duration_minutes, appointmentId]
+            );
+
+
+			if (result.rows.length === 0) {
+
+				const existingAppointment = await pool.query(
+					`SELECT a.status
+					 FROM appointments a
+					 JOIN patients p
+						ON a.patient_id = p.patient_id
+					 WHERE a.appointment_id = $1
+					   AND p.is_active = TRUE`,
+					[appointmentId]
+				);
+
+				if (existingAppointment.rows.length === 0) {
+					return res.status(404).json({
+						error: 'Appointment not found'
+					});
+				}
+
+				return res.status(409).json({
+					error: 'Appointment cannot be modified',
+					message: `This appointment has status ${existingAppointment.rows[0].status} and cannot be modified`
+				});
+			}
+
+
+            res.status(200).json({
+                message: 'Appointment duration updated successfully',
+                appointment: result.rows[0]
+            });
+
+        } catch (error) {
+
+            // Handle appointment overlap conflicts
+            if (error.code === '23P01') {
+                return res.status(409).json({
+                    error: 'Appointment conflicts with an existing appointment'
+                });
+            }
+
+            console.error('Update appointment duration error:', error);
+
+            res.status(500).json({
+                error: 'Unable to update appointment duration'
+            });
+        }
+    }
+);
+
+
+
+
+
+
+// ==========================================
+// API for - UPDATE APPOINTMENT DATE AND TIME for specified AppointmentID
+// ==========================================
+
+
+// Postman
+//PATCH  :: http://localhost:3000/api/appointments/24/datetime
+//{
+//    "appointment_date": "2026-12-17T11:00:00"
+//}
+
+
+app.patch(
+    '/api/appointments/:id/datetime',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+
+
+        const { appointment_date } = req.body;
+
+        // Preserve the API's required date format
+        const dateTimePattern =
+            /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
+
+        if (
+            typeof appointment_date !== 'string' ||
+            !dateTimePattern.test(appointment_date)
+        ) {
+            return res.status(400).json({
+                error: 'Appointment date and time must use YYYY-MM-DDTHH:MM format'
+            });
+        }
+
+
+        // Verify that the appointment exists and its patient is active
+        const appointmentAccessResult = await pool.query(
+            `SELECT a.patient_id
+             FROM appointments a
+             JOIN patients p
+                ON a.patient_id = p.patient_id
+             WHERE a.appointment_id = $1
+               AND p.is_active = TRUE`,
+            [req.params.id]
+        );
+
+        if (appointmentAccessResult.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Appointment not found'
+            });
+        }
+
+        // Verify assignment-based patient access
+        if (
+            !(await hasPatientAccess(
+                req.user,
+                appointmentAccessResult.rows[0].patient_id
+            ))
+        ) {
+            return res.status(404).json({
+                error: 'Appointment not found'
+            });
+        }
+
+        // Use shared appointment rescheduling helper
+        const result = await rescheduleAppointmentRecord({
+            appointment_id: req.params.id,
+            appointment_date
+        });
+
+
+        return res.status(result.statusCode).json(result.body);
+    }
+
+
+);
+
+
+
+
+
+
+ // ==========================================
+ // APIF for - UPDATE APPOINTMENT STATUS for specified AppointmentID
+ // ==========================================
+ // POSTMAN ::
+ // PATCH :: http://localhost:3000/api/appointments/24/status
+ // {
+ //   "status": "CONFIRMED"
+ //}
+ // PATCH :: http://localhost:3000/api/appointments/25/datetime
+ //
+ // PATCH :: http://localhost:3000/api/appointments/25/duration
+ //{
+ //  "duration_minutes": 300
+ //}
+
+
+
+app.patch(
+    '/api/appointments/:id/status',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+
+        // Verify that the appointment exists and its patient is active
+        const appointmentAccessResult = await pool.query(
+            `SELECT a.patient_id
+             FROM appointments a
+             JOIN patients p
+                ON a.patient_id = p.patient_id
+             WHERE a.appointment_id = $1
+               AND p.is_active = TRUE`,
+            [req.params.id]
+        );
+
+        if (appointmentAccessResult.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Appointment not found'
+            });
+        }
+
+        // Verify assignment-based patient access
+        if (
+            !(await hasPatientAccess(
+                req.user,
+                appointmentAccessResult.rows[0].patient_id
+            ))
+        ) {
+            return res.status(404).json({
+                error: 'Appointment not found'
+            });
+        }
+
+        const result = await updateAppointmentStatusRecord({
+            appointment_id: req.params.id,
+            status: req.body.status
+        });
+
+
+
+        return res.status(result.statusCode).json(result.body);
+    }
+);
+
+
+
+
+
+
+
+
+
+// Appointment Update API (PUT)
+// POSTMAN
+//http://localhost:3000/api/appointments/29
+//{
+//    "appointment_date": "2026-12-17T12:00:00",
+//    "appointment_type": "Consultation",
+//    "provider_name": "Dr. John Smith",
+//    "status": "SCHEDULED",
+//    "reason": "PUT duration preservation test"
+//}
+
+app.put(
+    '/api/appointments/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+
+        const appointmentId = Number(req.params.id);
+
+		if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid appointment ID'
+            });
+        }
+
+        try {
+
+            // Verify that the appointment exists and its patient is active
+            const appointmentAccessResult = await pool.query(
+                `SELECT a.patient_id
+                 FROM appointments a
+                 JOIN patients p
+                    ON a.patient_id = p.patient_id
+                 WHERE a.appointment_id = $1
+                   AND p.is_active = TRUE`,
+                [appointmentId]
+            );
+
+            if (appointmentAccessResult.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Appointment not found'
+                });
+            }
+
+            // Verify assignment-based patient access
+            if (
+                !(await hasPatientAccess(
+                    req.user,
+                    appointmentAccessResult.rows[0].patient_id
+                ))
+            ) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Appointment not found'
+                });
+            }
+
+            const {
+                appointment_date,
+                appointment_type,
+                provider_name,
+                status,
+                reason,
+                duration_minutes
+            } = req.body;
+
+
+			// Validate duration only when supplied
+			if (
+				duration_minutes !== undefined &&
+				(
+					!Number.isInteger(duration_minutes) ||
+					duration_minutes < 1 ||
+					duration_minutes > 1440
+				)
+			) {
+				return res.status(400).json({
+					error: 'Duration must be a whole number between 1 and 1440 minutes'
+				});
+			}
+
+
+            // Validate appointment date
+            const dateError = validateAppointmentDate(appointment_date);
+
+            if (dateError) {
+                return res.status(400).json({
+                    error: dateError
+                });
+            }
+
+            // Validate appointment status
+            const statusResult = validateAppointmentStatus(status, null);
+
+            if (statusResult.error) {
+                return res.status(400).json({
+                    error: statusResult.error,
+                    allowedStatuses: statusResult.allowedStatuses
+                });
+            }
+
+            const appointmentStatus = statusResult.value;
+
+			if (appointmentStatus === 'CANCELLED') {
+				return res.status(400).json({
+					error: 'Cancellation must use the dedicated cancellation endpoint',
+					message: 'Use PATCH /api/appointments/:id/cancel to cancel an appointment'
+				});
+			}
+
+            // Validate text fields
+            const textError = validateAppointmentTextFields({
+                appointment_type,
+                provider_name,
+                reason
+            });
+
+            if (textError) {
+                return res.status(400).json({
+                    error: textError
+                });
+            }
+
+
+			const result = await pool.query(
+				`UPDATE appointments
+				 SET appointment_date = $1,
+					 appointment_type = $2,
+					 provider_name = $3,
+					 status = $4,
+					 reason = $5,
+					 duration_minutes = COALESCE($6, duration_minutes)
+				 WHERE appointment_id = $7
+					AND (
+						(status = 'SCHEDULED'
+						 AND $4 IN ('SCHEDULED', 'CONFIRMED', 'COMPLETED', 'NO_SHOW'))
+
+						OR
+
+						(status = 'CONFIRMED'
+						 AND $4 IN ('CONFIRMED', 'COMPLETED', 'NO_SHOW'))
+					)
+					AND EXISTS (
+						SELECT 1
+						FROM patients p
+						WHERE p.patient_id = appointments.patient_id
+						AND p.is_active = TRUE
+					)
+				 RETURNING *`,
+				[
+					appointment_date,
+					appointment_type,
+					provider_name,
+					appointmentStatus,
+					reason,
+					duration_minutes ?? null,
+					appointmentId
+				]
+			);
+
+
+			if (result.rows.length === 0) {
+
+				const existingAppointment = await pool.query(
+					`SELECT a.status
+					 FROM appointments a
+					 JOIN patients p
+						ON a.patient_id = p.patient_id
+					 WHERE a.appointment_id = $1
+					   AND p.is_active = TRUE`,
+					[appointmentId]
+				);
+
+				if (existingAppointment.rows.length === 0) {
+					return res.status(404).json({
+						message: 'Appointment not found'
+					});
+				}
+
+				const currentStatus = existingAppointment.rows[0].status;
+
+				if (['COMPLETED', 'NO_SHOW', 'CANCELLED'].includes(currentStatus)) {
+					return res.status(409).json({
+						error: 'Appointment cannot be modified',
+						message: `This appointment has status ${currentStatus} and cannot be modified`
+					});
+				}
+
+				return res.status(409).json({
+					error: 'Invalid appointment status transition',
+					message: `Cannot change appointment status from ${currentStatus} to ${appointmentStatus}`
+				});
+			}
+
+
+
+
+
+
+            res.json({
+                message: 'Appointment updated successfully',
+                appointment: result.rows[0]
+            });
+
+			} catch (error) {
+
+				// Handle appointment overlap conflicts
+				if (error.code === '23P01') {
+					return res.status(409).json({
+						error: 'Appointment conflicts with an existing appointment'
+					});
+				}
+
+				console.error(error);
+
+				res.status(500).json({
+					error: 'Appointment update failed'
+				});
+			}	
+    }
+);
+
+
+// Appointment Cancellation API
+app.patch(
+    '/api/appointments/:id/cancel',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+
+        // Verify that the appointment exists and its patient is active
+        const appointmentAccessResult = await pool.query(
+            `SELECT a.patient_id
+             FROM appointments a
+             JOIN patients p
+                ON a.patient_id = p.patient_id
+             WHERE a.appointment_id = $1
+               AND p.is_active = TRUE`,
+            [req.params.id]
+        );
+
+        if (appointmentAccessResult.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Appointment not found'
+            });
+        }
+
+        // Verify assignment-based patient access
+        if (
+            !(await hasPatientAccess(
+                req.user,
+                appointmentAccessResult.rows[0].patient_id
+            ))
+        ) {
+            return res.status(404).json({
+                error: 'Appointment not found'
+            });
+        }
+
+        const result = await cancelAppointmentRecord({
+            appointment_id: req.params.id
+        });
+
+        return res.status(result.statusCode).json(result.body);
+    }
+);
+
+
+ 
+
+
+
+//
+
+// ======================================
+// PATIENT INSURANCE APIs
+// ======================================
+
+// Register patient insurance
+app.post('/api/patient-insurance', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            insurance_company,
+            plan_name,
+            member_id,
+            group_number,
+            coverage_start,
+            coverage_end,
+            is_primary,
+            status
+        } = req.body;
+
+        // Validate required fields
+        if (!patient_id || !insurance_company || !member_id) {
+            return res.status(400).json({
+                error: 'patient_id, insurance_company and member_id are required'
+            });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO patient_insurance
+            (
+                patient_id,
+                insurance_company,
+                plan_name,
+                member_id,
+                group_number,
+                coverage_start,
+                coverage_end,
+                is_primary,
+                status
+            )
+            SELECT
+                patient_id, $2, $3, $4, $5, $6, $7, $8, $9
+            FROM patients
+            WHERE patient_id = $1
+            AND is_active = TRUE
+            RETURNING *`,
+            [
+                patient_id,
+                insurance_company,
+                plan_name,
+                member_id,
+                group_number,
+                coverage_start,
+                coverage_end,
+                is_primary ?? false,
+                status || 'ACTIVE'
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Active patient not found'
+            });
+        }
+
+        res.status(201).json({
+            message: 'Patient insurance registered successfully',
+            insurance: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient insurance registration failed'
+        });
+    }
+});
+
+
+
+
+// Start - Patient Insurance 
+// GET all patient insurance records
+app.get('/api/patient-insurance', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT
+                i.insurance_id,
+                i.patient_id,
+                p.first_name,
+                p.last_name,
+                i.insurance_company,
+                i.plan_name,
+                i.member_id,
+                i.group_number,
+                i.coverage_start,
+                i.coverage_end,
+                i.is_primary,
+                i.status,
+                i.created_at
+             FROM patient_insurance i
+             JOIN patients p
+                ON i.patient_id = p.patient_id
+             ORDER BY i.insurance_id`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve patient insurance'
+        });
+    }
+});
+
+
+
+
+
+
+//
+
+// GET one patient insurance record
+app.get('/api/patient-insurance/:id', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_insurance
+             WHERE insurance_id = $1`,
+            [req.params.id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Patient insurance record not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve patient insurance'
+        });
+    }
+});
+
+
+
+
+
+
+// Update patient insurance
+app.put('/api/patient-insurance/:id', async (req, res) => {
+    try {
+        const {
+            insurance_company,
+            plan_name,
+            member_id,
+            group_number,
+            coverage_start,
+            coverage_end,
+            is_primary,
+            status
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_insurance
+             SET insurance_company = $1,
+                 plan_name = $2,
+                 member_id = $3,
+                 group_number = $4,
+                 coverage_start = $5,
+                 coverage_end = $6,
+                 is_primary = $7,
+                 status = $8
+             WHERE insurance_id = $9
+             RETURNING *`,
+            [
+                insurance_company,
+                plan_name,
+                member_id,
+                group_number,
+                coverage_start,
+                coverage_end,
+                is_primary,
+                status,
+                req.params.id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Patient insurance record not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient insurance updated successfully',
+            insurance: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient insurance update failed'
+        });
+    }
+});
+
+
+
+
+// Delete (deactivate) patient insurance
+app.delete('/api/patient-insurance/:id', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `UPDATE patient_insurance
+             SET status = 'INACTIVE'
+             WHERE insurance_id = $1
+             AND status <> 'INACTIVE'
+             RETURNING *`,
+            [req.params.id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Active patient insurance record not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient insurance deactivated successfully',
+            insurance: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient insurance deactivation failed'
+        });
+    }
+});
+
+
+
+
+
+
+
+// ======================================
+// PATIENT MEDICATION APIs
+// ======================================
+
+// Register patient medication
+app.post('/api/patient-medications', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            medication_name,
+            dosage,
+            frequency,
+            route,
+            start_date,
+            end_date,
+            prescribed_by,
+            instructions,
+            status
+        } = req.body;
+
+        // Validate required fields
+        if (!patient_id || !medication_name) {
+            return res.status(400).json({
+                error: 'patient_id and medication_name are required'
+            });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO patient_medications
+            (
+                patient_id,
+                medication_name,
+                dosage,
+                frequency,
+                route,
+                start_date,
+                end_date,
+                prescribed_by,
+                instructions,
+                status
+            )
+            SELECT
+                patient_id, $2, $3, $4, $5,
+                $6, $7, $8, $9, $10
+            FROM patients
+            WHERE patient_id = $1
+            AND is_active = TRUE
+            RETURNING *`,
+            [
+                patient_id,
+                medication_name,
+                dosage,
+                frequency,
+                route,
+                start_date,
+                end_date,
+                prescribed_by,
+                instructions,
+                status || 'ACTIVE'
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Active patient not found'
+            });
+        }
+
+        res.status(201).json({
+            message: 'Patient medication registered successfully',
+            medication: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient medication registration failed'
+        });
+    }
+});
+
+
+
+
+
+// GET all patient medications
+app.get('/api/patient-medications', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT
+                m.medication_id,
+                m.patient_id,
+                p.first_name,
+                p.last_name,
+                m.medication_name,
+                m.dosage,
+                m.frequency,
+                m.route,
+                m.start_date,
+                m.end_date,
+                m.prescribed_by,
+                m.instructions,
+                m.status,
+                m.created_at
+             FROM patient_medications m
+             JOIN patients p
+                ON m.patient_id = p.patient_id
+             ORDER BY m.medication_id`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve patient medications'
+        });
+    }
+});
+
+
+
+// GET one patient medication
+app.get('/api/patient-medications/:id', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_medications
+             WHERE medication_id = $1`,
+            [req.params.id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Patient medication record not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve patient medication'
+        });
+    }
+});
+
+
+
+
+// Update patient medication
+app.put('/api/patient-medications/:id', async (req, res) => {
+    try {
+        const {
+            medication_name,
+            dosage,
+            frequency,
+            route,
+            start_date,
+            end_date,
+            prescribed_by,
+            instructions,
+            status
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_medications
+             SET medication_name = $1,
+                 dosage = $2,
+                 frequency = $3,
+                 route = $4,
+                 start_date = $5,
+                 end_date = $6,
+                 prescribed_by = $7,
+                 instructions = $8,
+                 status = $9
+             WHERE medication_id = $10
+             RETURNING *`,
+            [
+                medication_name,
+                dosage,
+                frequency,
+                route,
+                start_date,
+                end_date,
+                prescribed_by,
+                instructions,
+                status,
+                req.params.id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Patient medication record not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient medication updated successfully',
+            medication: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient medication update failed'
+        });
+    }
+});
+
+
+
+// Deactivate patient medication
+app.delete('/api/patient-medications/:id', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `UPDATE patient_medications
+             SET status = 'INACTIVE'
+             WHERE medication_id = $1
+             AND status <> 'INACTIVE'
+             RETURNING *`,
+            [req.params.id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Active patient medication not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient medication deactivated successfully',
+            medication: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient medication deactivation failed'
+        });
+    }
+});
+
+
+
+
+
+
+// ======================================
+// PATIENT ALLERGIES APIs
+// ======================================
+
+// Register patient allergy
+app.post('/api/patient-allergies', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            allergen,
+            allergy_type,
+            reaction,
+            severity,
+            onset_date,
+            status,
+            notes
+        } = req.body;
+
+        // Validate required fields
+        if (!patient_id || !allergen) {
+            return res.status(400).json({
+                error: 'patient_id and allergen are required'
+            });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO patient_allergies
+            (
+                patient_id,
+                allergen,
+                allergy_type,
+                reaction,
+                severity,
+                onset_date,
+                status,
+                notes
+            )
+            SELECT
+                patient_id, $2, $3, $4, $5, $6, $7, $8
+            FROM patients
+            WHERE patient_id = $1
+            AND is_active = TRUE
+            RETURNING *`,
+            [
+                patient_id,
+                allergen,
+                allergy_type,
+                reaction,
+                severity,
+                onset_date,
+                status || 'ACTIVE',
+                notes
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Active patient not found'
+            });
+        }
+
+        res.status(201).json({
+            message: 'Patient allergy registered successfully',
+            allergy: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient allergy registration failed'
+        });
+    }
+});
+
+
+
+
+
+// GET all patient allergies
+app.get('/api/patient-allergies', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT
+                a.allergy_id,
+                a.patient_id,
+                p.first_name,
+                p.last_name,
+                a.allergen,
+                a.allergy_type,
+                a.reaction,
+                a.severity,
+                a.onset_date,
+                a.status,
+                a.notes,
+                a.created_at
+             FROM patient_allergies a
+             JOIN patients p
+                ON a.patient_id = p.patient_id
+             ORDER BY a.allergy_id`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve patient allergies'
+        });
+    }
+});
+
+
+
+
+
+// GET one patient allergy
+app.get('/api/patient-allergies/:id', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_allergies
+             WHERE allergy_id = $1`,
+            [req.params.id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Patient allergy record not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Unable to retrieve patient allergy'
+        });
+    }
+});
+
+
+
+
+
+// Update patient allergy
+app.put('/api/patient-allergies/:id', async (req, res) => {
+    try {
+        const {
+            allergen,
+            allergy_type,
+            reaction,
+            severity,
+            onset_date,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_allergies
+             SET allergen = $1,
+                 allergy_type = $2,
+                 reaction = $3,
+                 severity = $4,
+                 onset_date = $5,
+                 status = $6,
+                 notes = $7
+             WHERE allergy_id = $8
+             RETURNING *`,
+            [
+                allergen,
+                allergy_type,
+                reaction,
+                severity,
+                onset_date,
+                status,
+                notes,
+                req.params.id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Patient allergy record not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient allergy updated successfully',
+            allergy: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Patient allergy update failed'
+        });
+    }
+});
+
+
+
+
+
+app.post('/patient-diagnoses', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            diagnosis_code,
+            diagnosis_description,
+            diagnosis_type,
+            diagnosed_date,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_diagnoses
+            (patient_id, diagnosis_code, diagnosis_description,
+             diagnosis_type, diagnosed_date, status, notes)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING *`,
+            [
+                patient_id,
+                diagnosis_code,
+                diagnosis_description,
+                diagnosis_type || 'Primary',
+                diagnosed_date,
+                status || 'Active',
+                notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient diagnosis'
+        });
+    }
+});
+
+
+
+//GET all patient diagnoses
+app.get('/patient-diagnoses', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_diagnoses
+             ORDER BY diagnosis_id`
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient diagnoses'
+        });
+    }
+});
+
+
+//GET diagnoses for one patient
+app.get('/patient-diagnoses/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_diagnoses
+             WHERE patient_id = $1
+             ORDER BY diagnosis_id`,
+            [patient_id]
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient diagnoses'
+        });
+    }
+});
+
+
+
+//PUT – Update Patient Diagnosis.
+app.put('/patient-diagnoses/:diagnosis_id', async (req, res) => {
+    try {
+        const { diagnosis_id } = req.params;
+
+        const {
+            diagnosis_code,
+            diagnosis_description,
+            diagnosis_type,
+            diagnosed_date,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_diagnoses
+             SET diagnosis_code = $1,
+                 diagnosis_description = $2,
+                 diagnosis_type = $3,
+                 diagnosed_date = $4,
+                 status = $5,
+                 notes = $6
+             WHERE diagnosis_id = $7
+             RETURNING *`,
+            [
+                diagnosis_code,
+                diagnosis_description,
+                diagnosis_type,
+                diagnosed_date,
+                status,
+                notes,
+                diagnosis_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Diagnosis not found'
+            });
+        }
+
+        res.status(200).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient diagnosis'
+        });
+    }
+});
+
+
+
+//DELETE – Deactivate Patient Diagnosis
+app.delete('/patient-diagnoses/:diagnosis_id', async (req, res) => {
+    try {
+        const { diagnosis_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_diagnoses
+             SET status = 'Inactive'
+             WHERE diagnosis_id = $1
+             RETURNING *`,
+            [diagnosis_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Diagnosis not found'
+            });
+        }
+
+        res.status(200).json({
+            message: 'Patient diagnosis deactivated successfully',
+            diagnosis: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate patient diagnosis'
+        });
+    }
+});
+
+
+
+
+
+
+
+
+
+
+//POST API (Create Treatment Plan)
+app.post('/patient-treatment-plans', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            plan_name,
+            treatment_goals,
+            procedures,
+            instructions,
+            start_date,
+            end_date,
+            status
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_treatment_plans
+            (patient_id, plan_name, treatment_goals,
+             procedures, instructions, start_date,
+             end_date, status)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            RETURNING *`,
+            [
+                patient_id,
+                plan_name,
+                treatment_goals,
+                procedures,
+                instructions,
+                start_date,
+                end_date,
+                status || 'Active'
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient treatment plan'
+        });
+    }
+});
+
+
+
+//GET all treatment plans
+app.get('/patient-treatment-plans', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_treatment_plans
+             ORDER BY treatment_plan_id`
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient treatment plans'
+        });
+    }
+});
+
+
+//GET treatment plans by patient ID
+app.get('/patient-treatment-plans/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_treatment_plans
+             WHERE patient_id = $1
+             ORDER BY treatment_plan_id`,
+            [patient_id]
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient treatment plans'
+        });
+    }
+});
+
+
+
+//PUT (Update Patient Treatment Plan)
+
+app.put('/patient-treatment-plans/:treatment_plan_id', async (req, res) => {
+    try {
+        const { treatment_plan_id } = req.params;
+
+        const {
+            plan_name,
+            treatment_goals,
+            procedures,
+            instructions,
+            start_date,
+            end_date,
+            status
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_treatment_plans
+             SET plan_name = $1,
+                 treatment_goals = $2,
+                 procedures = $3,
+                 instructions = $4,
+                 start_date = $5,
+                 end_date = $6,
+                 status = $7
+             WHERE treatment_plan_id = $8
+             RETURNING *`,
+            [
+                plan_name,
+                treatment_goals,
+                procedures,
+                instructions,
+                start_date,
+                end_date,
+                status,
+                treatment_plan_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Treatment plan not found'
+            });
+        }
+
+        res.status(200).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient treatment plan'
+        });
+    }
+});
+
+
+//DELETE – Deactivate Patient Treatment Plan
+app.delete('/patient-treatment-plans/:treatment_plan_id', async (req, res) => {
+    try {
+        const { treatment_plan_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_treatment_plans
+             SET status = 'Cancelled'
+             WHERE treatment_plan_id = $1
+             RETURNING *`,
+            [treatment_plan_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Treatment plan not found'
+            });
+        }
+
+        res.status(200).json({
+            message: 'Treatment plan cancelled successfully',
+            treatment_plan: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to cancel treatment plan'
+        });
+    }
+});
+
+
+
+
+//POST API (Record Patient Vitals)
+app.post('/patient-vitals', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            recorded_at,
+            blood_pressure_systolic,
+            blood_pressure_diastolic,
+            heart_rate,
+            temperature_celsius,
+            respiratory_rate,
+            oxygen_saturation,
+            height_cm,
+            weight_kg,
+            bmi,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_vitals
+            (
+                patient_id,
+                recorded_at,
+                blood_pressure_systolic,
+                blood_pressure_diastolic,
+                heart_rate,
+                temperature_celsius,
+                respiratory_rate,
+                oxygen_saturation,
+                height_cm,
+                weight_kg,
+                bmi,
+                notes
+            )
+            VALUES
+            ($1, $2, $3, $4, $5, $6,
+             $7, $8, $9, $10, $11, $12)
+            RETURNING *`,
+            [
+                patient_id,
+                recorded_at || null,
+                blood_pressure_systolic,
+                blood_pressure_diastolic,
+                heart_rate,
+                temperature_celsius,
+                respiratory_rate,
+                oxygen_saturation,
+                height_cm,
+                weight_kg,
+                bmi,
+                notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient vitals'
+        });
+    }
+});
+
+
+
+
+//GET all patient vitals
+app.get('/patient-vitals', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_vitals
+             ORDER BY recorded_at DESC`
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient vitals'
+        });
+    }
+});
+
+
+
+//GET vitals by patient ID
+app.get('/patient-vitals/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_vitals
+             WHERE patient_id = $1
+             ORDER BY recorded_at DESC`,
+            [patient_id]
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient vitals'
+        });
+    }
+});
+
+
+
+//PUT (Update Patient Vitals)
+app.put('/patient-vitals/:vital_id', async (req, res) => {
+    try {
+        const { vital_id } = req.params;
+
+        const {
+            recorded_at,
+            blood_pressure_systolic,
+            blood_pressure_diastolic,
+            heart_rate,
+            temperature_celsius,
+            respiratory_rate,
+            oxygen_saturation,
+            height_cm,
+            weight_kg,
+            bmi,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_vitals
+             SET recorded_at = $1,
+                 blood_pressure_systolic = $2,
+                 blood_pressure_diastolic = $3,
+                 heart_rate = $4,
+                 temperature_celsius = $5,
+                 respiratory_rate = $6,
+                 oxygen_saturation = $7,
+                 height_cm = $8,
+                 weight_kg = $9,
+                 bmi = $10,
+                 notes = $11
+             WHERE vital_id = $12
+             RETURNING *`,
+            [
+                recorded_at,
+                blood_pressure_systolic,
+                blood_pressure_diastolic,
+                heart_rate,
+                temperature_celsius,
+                respiratory_rate,
+                oxygen_saturation,
+                height_cm,
+                weight_kg,
+                bmi,
+                notes,
+                vital_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Vital record not found'
+            });
+        }
+
+        res.status(200).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient vitals'
+        });
+    }
+});
+
+
+//DELETE – Deactivate Patient Vital Record
+app.delete('/patient-vitals/:vital_id', async (req, res) => {
+    try {
+        const { vital_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_vitals
+             SET is_active = FALSE
+             WHERE vital_id = $1
+             RETURNING *`,
+            [vital_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Vital record not found'
+            });
+        }
+
+        res.status(200).json({
+            message: 'Patient vital record deactivated successfully',
+            vital: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate patient vital record'
+        });
+    }
+});
+
+
+
+
+
+
+
+//POST – Create Lab Result
+app.post('/patient-lab-results', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            test_name,
+            loinc_code,
+            test_category,
+            result_value,
+            result_unit,
+            reference_range,
+            abnormal_flag,
+            status,
+            ordered_date,
+            collected_at,
+            resulted_at,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_lab_results (
+                patient_id, test_name, loinc_code,
+                test_category, result_value, result_unit,
+                reference_range, abnormal_flag, status,
+                ordered_date, collected_at, resulted_at, notes
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12, $13
+            )
+            RETURNING *`,
+            [
+                patient_id, test_name, loinc_code,
+                test_category, result_value, result_unit,
+                reference_range, abnormal_flag || 'Normal',
+                status || 'Pending', ordered_date,
+                collected_at, resulted_at, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient lab result'
+        });
+    }
+});
+
+
+//2 GET – Retrieve All Lab Results
+
+app.get('/patient-lab-results', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_lab_results
+             ORDER BY lab_result_id DESC`
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient lab results'
+        });
+    }
+});
+
+
+
+//3. GET – Retrieve Lab Results by Patient ID
+app.get('/patient-lab-results/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_lab_results
+             WHERE patient_id = $1
+             ORDER BY lab_result_id DESC`,
+            [patient_id]
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient lab results'
+        });
+    }
+});
+
+
+
+//4. PUT – Update Lab Result
+app.put('/patient-lab-results/:lab_result_id', async (req, res) => {
+    try {
+        const { lab_result_id } = req.params;
+
+        const {
+            test_name,
+            loinc_code,
+            test_category,
+            result_value,
+            result_unit,
+            reference_range,
+            abnormal_flag,
+            status,
+            ordered_date,
+            collected_at,
+            resulted_at,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_lab_results
+             SET test_name = $1,
+                 loinc_code = $2,
+                 test_category = $3,
+                 result_value = $4,
+                 result_unit = $5,
+                 reference_range = $6,
+                 abnormal_flag = $7,
+                 status = $8,
+                 ordered_date = $9,
+                 collected_at = $10,
+                 resulted_at = $11,
+                 notes = $12
+             WHERE lab_result_id = $13
+             RETURNING *`,
+            [
+                test_name, loinc_code, test_category,
+                result_value, result_unit, reference_range,
+                abnormal_flag, status, ordered_date,
+                collected_at, resulted_at, notes,
+                lab_result_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Lab result not found'
+            });
+        }
+
+        res.status(200).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient lab result'
+        });
+    }
+});
+
+
+
+//5 DELETE – Deactivate Lab Result
+app.delete('/patient-lab-results/:lab_result_id', async (req, res) => {
+    try {
+        const { lab_result_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_lab_results
+             SET is_active = FALSE
+             WHERE lab_result_id = $1
+             RETURNING *`,
+            [lab_result_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Lab result not found'
+            });
+        }
+
+        res.status(200).json({
+            message: 'Lab result deactivated successfully',
+            lab_result: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate patient lab result'
+        });
+    }
+});
+
+
+
+
+
+
+//1 POST – Create Patient Procedure
+app.post('/patient-procedures', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            procedure_name,
+            procedure_code,
+            procedure_category,
+            procedure_description,
+            ordered_date,
+            scheduled_date,
+            performed_date,
+            provider_name,
+            facility_name,
+            status,
+            findings,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_procedures (
+                patient_id, procedure_name, procedure_code,
+                procedure_category, procedure_description,
+                ordered_date, scheduled_date, performed_date,
+                provider_name, facility_name, status,
+                findings, notes
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12, $13
+            )
+            RETURNING *`,
+            [
+                patient_id, procedure_name, procedure_code,
+                procedure_category, procedure_description,
+                ordered_date, scheduled_date, performed_date,
+                provider_name, facility_name,
+                status || 'Ordered', findings, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient procedure'
+        });
+    }
+});
+
+
+
+//2. GET – Retrieve All Procedures
+app.get('/patient-procedures', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_procedures
+             ORDER BY procedure_id DESC`
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient procedures'
+        });
+    }
+});
+
+
+
+//3. GET – Retrieve Procedures by Patient ID
+app.get('/patient-procedures/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_procedures
+             WHERE patient_id = $1
+             ORDER BY procedure_id DESC`,
+            [patient_id]
+        );
+
+        res.status(200).json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient procedures'
+        });
+    }
+});
+
+
+
+//4. PUT – Update Patient Procedure
+app.put('/patient-procedures/:procedure_id', async (req, res) => {
+    try {
+        const { procedure_id } = req.params;
+
+        const {
+            procedure_name,
+            procedure_code,
+            procedure_category,
+            procedure_description,
+            ordered_date,
+            scheduled_date,
+            performed_date,
+            provider_name,
+            facility_name,
+            status,
+            findings,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_procedures
+             SET procedure_name = $1,
+                 procedure_code = $2,
+                 procedure_category = $3,
+                 procedure_description = $4,
+                 ordered_date = $5,
+                 scheduled_date = $6,
+                 performed_date = $7,
+                 provider_name = $8,
+                 facility_name = $9,
+                 status = $10,
+                 findings = $11,
+                 notes = $12
+             WHERE procedure_id = $13
+             RETURNING *`,
+            [
+                procedure_name, procedure_code,
+                procedure_category, procedure_description,
+                ordered_date, scheduled_date, performed_date,
+                provider_name, facility_name, status,
+                findings, notes, procedure_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Patient procedure not found'
+            });
+        }
+
+        res.status(200).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient procedure'
+        });
+    }
+});
+
+
+
+//5. DELETE – Deactivate Patient Procedure
+
+app.delete('/patient-procedures/:procedure_id', async (req, res) => {
+    try {
+        const { procedure_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_procedures
+             SET is_active = FALSE
+             WHERE procedure_id = $1
+             RETURNING *`,
+            [procedure_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Patient procedure not found'
+            });
+        }
+
+        res.status(200).json({
+            message: 'Patient procedure deactivated successfully',
+            procedure: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate patient procedure'
+        });
+    }
+});
+
+
+
+
+ 
+
+
+//API 1 — POST: Create a patient encounter
+app.post('/patient-encounters', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            provider_name,
+            facility_name,
+            encounter_type,
+            encounter_date,
+            chief_complaint,
+            history_of_present_illness,
+            physical_examination,
+            assessment,
+            clinical_plan,
+            notes,
+            status
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_encounters (
+                patient_id, provider_name, facility_name,
+                encounter_type, encounter_date, chief_complaint,
+                history_of_present_illness, physical_examination,
+                assessment, clinical_plan, notes, status
+            )
+            VALUES (
+                $1, $2, $3, COALESCE($4, 'Office Visit'),
+                COALESCE($5, CURRENT_TIMESTAMP), $6, $7, $8,
+                $9, $10, $11, COALESCE($12, 'Open')
+            )
+            RETURNING *`,
+            [
+                patient_id, provider_name, facility_name,
+                encounter_type, encounter_date, chief_complaint,
+                history_of_present_illness, physical_examination,
+                assessment, clinical_plan, notes, status
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to create patient encounter' });
+    }
+});
+
+
+
+//API 2 — GET: Retrieve all active encounters
+app.get('/patient-encounters', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_encounters
+             WHERE is_active = TRUE
+             ORDER BY encounter_date DESC, encounter_id DESC`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to retrieve encounters' });
+    }
+});
+
+
+//API 3 – GET encounters by patient ID
+app.get('/patient-encounters/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_encounters
+             WHERE patient_id = $1
+             AND is_active = TRUE
+             ORDER BY encounter_date DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient encounters'
+        });
+    }
+});
+
+
+
+//API 4 – PUT update encounter
+app.put('/patient-encounters/:encounter_id', async (req, res) => {
+    try {
+        const { encounter_id } = req.params;
+
+        const {
+            patient_id,
+            provider_name,
+            facility_name,
+            encounter_type,
+            encounter_date,
+            chief_complaint,
+            history_of_present_illness,
+            physical_examination,
+            assessment,
+            clinical_plan,
+            notes,
+            status
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_encounters
+             SET patient_id = $1,
+                 provider_name = $2,
+                 facility_name = $3,
+                 encounter_type = $4,
+                 encounter_date = $5,
+                 chief_complaint = $6,
+                 history_of_present_illness = $7,
+                 physical_examination = $8,
+                 assessment = $9,
+                 clinical_plan = $10,
+                 notes = $11,
+                 status = $12
+             WHERE encounter_id = $13
+             AND is_active = TRUE
+             RETURNING *`,
+            [
+                patient_id,
+                provider_name,
+                facility_name,
+                encounter_type,
+                encounter_date,
+                chief_complaint,
+                history_of_present_illness,
+                physical_examination,
+                assessment,
+                clinical_plan,
+                notes,
+                status,
+                encounter_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Encounter not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update encounter'
+        });
+    }
+});
+
+//API 5 – DELETE deactivate encounter
+app.delete('/patient-encounters/:encounter_id', async (req, res) => {
+    try {
+        const { encounter_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_encounters
+             SET is_active = FALSE
+             WHERE encounter_id = $1
+             AND is_active = TRUE
+             RETURNING *`,
+            [encounter_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Encounter not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient encounter deactivated successfully',
+            encounter: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate encounter'
+        });
+    }
+});
+
+ 
+
+
+ 
+
+
+
+//API 1 — POST: Create patient provider
+app.post('/patient-providers', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            provider_name,
+            provider_type,
+            specialty,
+            npi_number,
+            organization_name,
+            facility_name,
+            phone,
+            email,
+            address,
+            primary_provider,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_providers (
+                patient_id, provider_name, provider_type,
+                specialty, npi_number, organization_name,
+                facility_name, phone, email, address,
+                primary_provider, status, notes
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, COALESCE($11, FALSE),
+                COALESCE($12, 'Active'), $13
+            )
+            RETURNING *`,
+            [
+                patient_id, provider_name, provider_type,
+                specialty, npi_number, organization_name,
+                facility_name, phone, email, address,
+                primary_provider, status, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to create patient provider' });
+    }
+});
+
+
+//API 2 — GET: Retrieve all active providers
+app.get('/patient-providers', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_providers
+             WHERE is_active = TRUE
+             ORDER BY provider_name`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to retrieve providers' });
+    }
+});
+
+
+
+//API 3 — GET: Retrieve providers for one patient
+app.get('/patient-providers/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_providers
+             WHERE patient_id = $1
+             AND is_active = TRUE
+             ORDER BY primary_provider DESC, provider_name`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to retrieve patient providers' });
+    }
+});
+
+
+
+//API 4 — PUT: Update patient provider
+app.put('/patient-providers/:patient_provider_id', async (req, res) => {
+    try {
+        const { patient_provider_id } = req.params;
+
+        const {
+            patient_id,
+            provider_name,
+            provider_type,
+            specialty,
+            npi_number,
+            organization_name,
+            facility_name,
+            phone,
+            email,
+            address,
+            primary_provider,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_providers
+             SET patient_id = $1,
+                 provider_name = $2,
+                 provider_type = $3,
+                 specialty = $4,
+                 npi_number = $5,
+                 organization_name = $6,
+                 facility_name = $7,
+                 phone = $8,
+                 email = $9,
+                 address = $10,
+                 primary_provider = $11,
+                 status = $12,
+                 notes = $13
+             WHERE patient_provider_id = $14
+             AND is_active = TRUE
+             RETURNING *`,
+            [
+                patient_id, provider_name, provider_type,
+                specialty, npi_number, organization_name,
+                facility_name, phone, email, address,
+                primary_provider, status, notes,
+                patient_provider_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Patient provider not found' });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to update patient provider' });
+    }
+});
+
+
+//API 5 — DELETE: Soft-delete patient provider
+app.delete('/patient-providers/:patient_provider_id', async (req, res) => {
+    try {
+        const { patient_provider_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_providers
+             SET is_active = FALSE
+             WHERE patient_provider_id = $1
+             AND is_active = TRUE
+             RETURNING *`,
+            [patient_provider_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Patient provider not found' });
+        }
+
+        res.json({
+            message: 'Patient provider deactivated successfully',
+            provider: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to deactivate patient provider' });
+    }
+});
+
+
+
+
+
+
+
+
+
+
+
+//API 1 – POST: Create patient pharmacy
+app.post('/patient-pharmacy', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            pharmacy_name,
+            pharmacy_type,
+            phone,
+            fax,
+            email,
+            address_line1,
+            address_line2,
+            city,
+            state,
+            zip_code,
+            pharmacy_npi,
+            preferred_pharmacy,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_pharmacy (
+                patient_id, pharmacy_name, pharmacy_type,
+                phone, fax, email, address_line1,
+                address_line2, city, state, zip_code,
+                pharmacy_npi, preferred_pharmacy, status, notes
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8,
+                $9, $10, $11, $12, COALESCE($13, FALSE),
+                COALESCE($14, 'Active'), $15
+            )
+            RETURNING *`,
+            [
+                patient_id, pharmacy_name, pharmacy_type,
+                phone, fax, email, address_line1,
+                address_line2, city, state, zip_code,
+                pharmacy_npi, preferred_pharmacy, status, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient pharmacy'
+        });
+    }
+});
+
+
+
+//API 2 – GET: Retrieve all active pharmacies
+app.get('/patient-pharmacy', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_pharmacy
+             WHERE is_active = TRUE
+             ORDER BY pharmacy_name`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve pharmacies'
+        });
+    }
+});
+
+
+//API 3 – GET: Retrieve pharmacies by patient ID
+app.get('/patient-pharmacy/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_pharmacy
+             WHERE patient_id = $1
+             AND is_active = TRUE
+             ORDER BY preferred_pharmacy DESC, pharmacy_name`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient pharmacies'
+        });
+    }
+});
+
+
+//API 4 – PUT: Update patient pharmacy
+app.put('/patient-pharmacy/:patient_pharmacy_id', async (req, res) => {
+    try {
+        const { patient_pharmacy_id } = req.params;
+
+        const {
+            patient_id,
+            pharmacy_name,
+            pharmacy_type,
+            phone,
+            fax,
+            email,
+            address_line1,
+            address_line2,
+            city,
+            state,
+            zip_code,
+            pharmacy_npi,
+            preferred_pharmacy,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_pharmacy
+             SET patient_id = $1,
+                 pharmacy_name = $2,
+                 pharmacy_type = $3,
+                 phone = $4,
+                 fax = $5,
+                 email = $6,
+                 address_line1 = $7,
+                 address_line2 = $8,
+                 city = $9,
+                 state = $10,
+                 zip_code = $11,
+                 pharmacy_npi = $12,
+                 preferred_pharmacy = $13,
+                 status = $14,
+                 notes = $15
+             WHERE patient_pharmacy_id = $16
+             AND is_active = TRUE
+             RETURNING *`,
+            [
+                patient_id, pharmacy_name, pharmacy_type,
+                phone, fax, email, address_line1,
+                address_line2, city, state, zip_code,
+                pharmacy_npi, preferred_pharmacy, status,
+                notes, patient_pharmacy_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Patient pharmacy not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient pharmacy'
+        });
+    }
+});
+
+
+//API 5 – DELETE: Soft-delete patient pharmacy
+app.delete('/patient-pharmacy/:patient_pharmacy_id', async (req, res) => {
+    try {
+        const { patient_pharmacy_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_pharmacy
+             SET is_active = FALSE
+             WHERE patient_pharmacy_id = $1
+             AND is_active = TRUE
+             RETURNING *`,
+            [patient_pharmacy_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Patient pharmacy not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient pharmacy deactivated successfully',
+            pharmacy: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate patient pharmacy'
+        });
+    }
+});
+
+
+
+
+
+
+
+
+//API 1 – POST: Create immunization
+app.post('/patient-immunizations', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            vaccine_name,
+            cvx_code,
+            vaccine_category,
+            manufacturer,
+            lot_number,
+            dose_number,
+            dose_quantity,
+            administration_date,
+            next_dose_date,
+            administering_provider,
+            facility_name,
+            administration_site,
+            route,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_immunizations (
+                patient_id, vaccine_name, cvx_code,
+                vaccine_category, manufacturer, lot_number,
+                dose_number, dose_quantity, administration_date,
+                next_dose_date, administering_provider,
+                facility_name, administration_site, route,
+                status, notes
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8,
+                $9, $10, $11, $12, $13, $14,
+                COALESCE($15, 'Completed'), $16
+            )
+            RETURNING *`,
+            [
+                patient_id, vaccine_name, cvx_code,
+                vaccine_category, manufacturer, lot_number,
+                dose_number, dose_quantity, administration_date,
+                next_dose_date, administering_provider,
+                facility_name, administration_site, route,
+                status, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient immunization'
+        });
+    }
+});
+
+
+//API 2 – GET: Retrieve all active immunizations
+app.get('/patient-immunizations', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_immunizations
+             WHERE is_active = TRUE
+             ORDER BY administration_date DESC`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve immunizations'
+        });
+    }
+});
+
+
+
+
+//API 3 – GET: Retrieve immunizations by patient ID
+app.get('/patient-immunizations/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_immunizations
+             WHERE patient_id = $1
+             AND is_active = TRUE
+             ORDER BY administration_date DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient immunizations'
+        });
+    }
+});
+
+
+//API 4 – PUT: Update immunization
+app.put('/patient-immunizations/:immunization_id', async (req, res) => {
+    try {
+        const { immunization_id } = req.params;
+
+        const {
+            patient_id,
+            vaccine_name,
+            cvx_code,
+            vaccine_category,
+            manufacturer,
+            lot_number,
+            dose_number,
+            dose_quantity,
+            administration_date,
+            next_dose_date,
+            administering_provider,
+            facility_name,
+            administration_site,
+            route,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_immunizations
+             SET patient_id = $1,
+                 vaccine_name = $2,
+                 cvx_code = $3,
+                 vaccine_category = $4,
+                 manufacturer = $5,
+                 lot_number = $6,
+                 dose_number = $7,
+                 dose_quantity = $8,
+                 administration_date = $9,
+                 next_dose_date = $10,
+                 administering_provider = $11,
+                 facility_name = $12,
+                 administration_site = $13,
+                 route = $14,
+                 status = $15,
+                 notes = $16
+             WHERE immunization_id = $17
+             AND is_active = TRUE
+             RETURNING *`,
+            [
+                patient_id, vaccine_name, cvx_code,
+                vaccine_category, manufacturer, lot_number,
+                dose_number, dose_quantity, administration_date,
+                next_dose_date, administering_provider,
+                facility_name, administration_site, route,
+                status, notes, immunization_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Immunization not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update immunization'
+        });
+    }
+});
+
+
+
+//API 5 – DELETE: Soft-delete immunization
+app.delete('/patient-immunizations/:immunization_id', async (req, res) => {
+    try {
+        const { immunization_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_immunizations
+             SET is_active = FALSE
+             WHERE immunization_id = $1
+             AND is_active = TRUE
+             RETURNING *`,
+            [immunization_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Immunization not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient immunization deactivated successfully',
+            immunization: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate immunization'
+        });
+    }
+});
+
+
+
+
+
+
+
+//API 1 – POST: Create patient document record
+app.post('/patient-documents', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            document_title,
+            document_type,
+            document_description,
+            file_name,
+            file_type,
+            file_size_bytes,
+            storage_provider,
+            storage_key,
+            document_date,
+            uploaded_by,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_documents (
+                patient_id, document_title, document_type,
+                document_description, file_name, file_type,
+                file_size_bytes, storage_provider, storage_key,
+                document_date, uploaded_by, status, notes
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, COALESCE($12, 'Active'), $13
+            )
+            RETURNING *`,
+            [
+                patient_id, document_title, document_type,
+                document_description, file_name, file_type,
+                file_size_bytes, storage_provider, storage_key,
+                document_date, uploaded_by, status, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to create patient document'
+        });
+    }
+});
+
+
+
+
+//API 2 – GET: Retrieve all active documents
+app.get('/patient-documents', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_documents
+             WHERE is_active = TRUE
+             ORDER BY created_at DESC`
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient documents'
+        });
+    }
+});
+
+
+//API 3 – GET: Retrieve documents by patient ID
+app.get('/patient-documents/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT *
+             FROM patient_documents
+             WHERE patient_id = $1
+             AND is_active = TRUE
+             ORDER BY created_at DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to retrieve patient documents'
+        });
+    }
+});
+
+
+
+//API 4 – PUT: Update patient document
+app.put('/patient-documents/:document_id', async (req, res) => {
+    try {
+        const { document_id } = req.params;
+
+        const {
+            patient_id,
+            document_title,
+            document_type,
+            document_description,
+            file_name,
+            file_type,
+            file_size_bytes,
+            storage_provider,
+            storage_key,
+            document_date,
+            uploaded_by,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_documents
+             SET patient_id = $1,
+                 document_title = $2,
+                 document_type = $3,
+                 document_description = $4,
+                 file_name = $5,
+                 file_type = $6,
+                 file_size_bytes = $7,
+                 storage_provider = $8,
+                 storage_key = $9,
+                 document_date = $10,
+                 uploaded_by = $11,
+                 status = $12,
+                 notes = $13
+             WHERE document_id = $14
+             AND is_active = TRUE
+             RETURNING *`,
+            [
+                patient_id, document_title, document_type,
+                document_description, file_name, file_type,
+                file_size_bytes, storage_provider, storage_key,
+                document_date, uploaded_by, status, notes,
+                document_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Patient document not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to update patient document'
+        });
+    }
+});
+
+
+//API 5 – DELETE: Soft-delete patient document
+app.delete('/patient-documents/:document_id', async (req, res) => {
+    try {
+        const { document_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_documents
+             SET is_active = FALSE
+             WHERE document_id = $1
+             AND is_active = TRUE
+             RETURNING *`,
+            [document_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Patient document not found'
+            });
+        }
+
+        res.json({
+            message: 'Patient document deactivated successfully',
+            document: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            error: 'Failed to deactivate patient document'
+        });
+    }
+});
+
+
+
+
+
+
+
+
+
+
+//
+
+// ==========================================
+// PATIENT REFERRALS APIs
+// ==========================================
+
+// 1. CREATE PATIENT REFERRAL
+app.post('/patient-referrals', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            referring_provider,
+            referred_to_provider,
+            referred_to_specialty,
+            organization_name,
+            referral_reason,
+            priority,
+            referral_date,
+            appointment_date,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_referrals (
+                patient_id, referring_provider, referred_to_provider,
+                referred_to_specialty, organization_name, referral_reason,
+                priority, referral_date, appointment_date, status, notes
+            )
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            RETURNING *`,
+            [
+                patient_id, referring_provider, referred_to_provider,
+                referred_to_specialty, organization_name, referral_reason,
+                priority || 'Routine', referral_date, appointment_date,
+                status || 'Pending', notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 2. GET ALL PATIENT REFERRALS
+app.get('/patient-referrals', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_referrals
+             WHERE is_active = TRUE
+             ORDER BY referral_id DESC`
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 3. GET REFERRALS BY PATIENT ID
+app.get('/patient-referrals/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_referrals
+             WHERE patient_id = $1 AND is_active = TRUE
+             ORDER BY referral_id DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 4. UPDATE PATIENT REFERRAL
+app.put('/patient-referrals/:referral_id', async (req, res) => {
+    try {
+        const { referral_id } = req.params;
+
+        const {
+            referring_provider,
+            referred_to_provider,
+            referred_to_specialty,
+            organization_name,
+            referral_reason,
+            priority,
+            referral_date,
+            appointment_date,
+            status,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_referrals
+             SET referring_provider = $1,
+                 referred_to_provider = $2,
+                 referred_to_specialty = $3,
+                 organization_name = $4,
+                 referral_reason = $5,
+                 priority = $6,
+                 referral_date = $7,
+                 appointment_date = $8,
+                 status = $9,
+                 notes = $10
+             WHERE referral_id = $11 AND is_active = TRUE
+             RETURNING *`,
+            [
+                referring_provider, referred_to_provider,
+                referred_to_specialty, organization_name,
+                referral_reason, priority, referral_date,
+                appointment_date, status, notes, referral_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({ message: 'Referral not found' });
+        }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 5. DELETE PATIENT REFERRAL (SOFT DELETE)
+app.delete('/patient-referrals/:referral_id', async (req, res) => {
+    try {
+        const { referral_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_referrals
+             SET is_active = FALSE
+             WHERE referral_id = $1 AND is_active = TRUE
+             RETURNING *`,
+            [referral_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({ message: 'Referral not found' });
+        }
+
+        res.json({
+            message: 'Referral deleted successfully',
+            referral: result.rows[0]
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+
+
+
+
+
+
+
+
+
+
+//
+
+// ==========================================
+// PATIENT MEDICAL HISTORY APIs
+// ==========================================
+
+// 1. CREATE PATIENT MEDICAL HISTORY
+app.post('/patient-medical-history', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            condition_name,
+            condition_category,
+            diagnosis_code,
+            onset_date,
+            resolution_date,
+            severity,
+            status,
+            treating_provider,
+            treatment_description,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_medical_history (
+                patient_id, condition_name, condition_category,
+                diagnosis_code, onset_date, resolution_date,
+                severity, status, treating_provider,
+                treatment_description, notes
+            )
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            RETURNING *`,
+            [
+                patient_id, condition_name, condition_category,
+                diagnosis_code, onset_date, resolution_date,
+                severity, status || 'Active', treating_provider,
+                treatment_description, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 2. GET ALL PATIENT MEDICAL HISTORY
+app.get('/patient-medical-history', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_medical_history
+             WHERE is_active = TRUE
+             ORDER BY medical_history_id DESC`
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 3. GET MEDICAL HISTORY BY PATIENT ID
+app.get('/patient-medical-history/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_medical_history
+             WHERE patient_id = $1 AND is_active = TRUE
+             ORDER BY medical_history_id DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 4. UPDATE PATIENT MEDICAL HISTORY
+app.put('/patient-medical-history/:medical_history_id', async (req, res) => {
+    try {
+        const { medical_history_id } = req.params;
+
+        const {
+            condition_name,
+            condition_category,
+            diagnosis_code,
+            onset_date,
+            resolution_date,
+            severity,
+            status,
+            treating_provider,
+            treatment_description,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_medical_history
+             SET condition_name = $1,
+                 condition_category = $2,
+                 diagnosis_code = $3,
+                 onset_date = $4,
+                 resolution_date = $5,
+                 severity = $6,
+                 status = $7,
+                 treating_provider = $8,
+                 treatment_description = $9,
+                 notes = $10
+             WHERE medical_history_id = $11
+               AND is_active = TRUE
+             RETURNING *`,
+            [
+                condition_name, condition_category, diagnosis_code,
+                onset_date, resolution_date, severity, status,
+                treating_provider, treatment_description, notes,
+                medical_history_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Medical history record not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 5. DELETE PATIENT MEDICAL HISTORY (SOFT DELETE)
+app.delete('/patient-medical-history/:medical_history_id', async (req, res) => {
+    try {
+        const { medical_history_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_medical_history
+             SET is_active = FALSE
+             WHERE medical_history_id = $1
+               AND is_active = TRUE
+             RETURNING *`,
+            [medical_history_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Medical history record not found'
+            });
+        }
+
+        res.json({
+            message: 'Medical history deleted successfully',
+            record: result.rows[0]
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+
+
+
+
+
+
+
+//
+
+// ==========================================
+// PATIENT FAMILY HISTORY APIs
+// ==========================================
+
+// 1. CREATE FAMILY HISTORY
+app.post('/patient-family-history', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            family_member_relationship,
+            family_member_name,
+            condition_name,
+            condition_category,
+            diagnosis_code,
+            age_at_diagnosis,
+            condition_status,
+            age_at_death,
+            cause_of_death,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_family_history (
+                patient_id, family_member_relationship,
+                family_member_name, condition_name,
+                condition_category, diagnosis_code,
+                age_at_diagnosis, condition_status,
+                age_at_death, cause_of_death, notes
+            )
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            RETURNING *`,
+            [
+                patient_id, family_member_relationship,
+                family_member_name, condition_name,
+                condition_category, diagnosis_code,
+                age_at_diagnosis, condition_status,
+                age_at_death, cause_of_death, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 2. GET ALL FAMILY HISTORY
+app.get('/patient-family-history', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_family_history
+             WHERE is_active = TRUE
+             ORDER BY family_history_id DESC`
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 3. GET FAMILY HISTORY BY PATIENT ID
+app.get('/patient-family-history/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_family_history
+             WHERE patient_id = $1 AND is_active = TRUE
+             ORDER BY family_history_id DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 4. UPDATE FAMILY HISTORY
+app.put('/patient-family-history/:family_history_id', async (req, res) => {
+    try {
+        const { family_history_id } = req.params;
+
+        const {
+            family_member_relationship,
+            family_member_name,
+            condition_name,
+            condition_category,
+            diagnosis_code,
+            age_at_diagnosis,
+            condition_status,
+            age_at_death,
+            cause_of_death,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_family_history
+             SET family_member_relationship = $1,
+                 family_member_name = $2,
+                 condition_name = $3,
+                 condition_category = $4,
+                 diagnosis_code = $5,
+                 age_at_diagnosis = $6,
+                 condition_status = $7,
+                 age_at_death = $8,
+                 cause_of_death = $9,
+                 notes = $10
+             WHERE family_history_id = $11
+               AND is_active = TRUE
+             RETURNING *`,
+            [
+                family_member_relationship,
+                family_member_name,
+                condition_name,
+                condition_category,
+                diagnosis_code,
+                age_at_diagnosis,
+                condition_status,
+                age_at_death,
+                cause_of_death,
+                notes,
+                family_history_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Family history record not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 5. DELETE FAMILY HISTORY (SOFT DELETE)
+app.delete('/patient-family-history/:family_history_id', async (req, res) => {
+    try {
+        const { family_history_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_family_history
+             SET is_active = FALSE
+             WHERE family_history_id = $1
+               AND is_active = TRUE
+             RETURNING *`,
+            [family_history_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Family history record not found'
+            });
+        }
+
+        res.json({
+            message: 'Family history deleted successfully',
+            record: result.rows[0]
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+
+
+
+
+
+
+//
+
+// ==========================================
+// PATIENT SOCIAL HISTORY APIs
+// ==========================================
+
+// 1. CREATE PATIENT SOCIAL HISTORY
+app.post('/patient-social-history', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            marital_status,
+            occupation,
+            employment_status,
+            smoking_status,
+            smoking_frequency,
+            years_smoked,
+            alcohol_use,
+            alcohol_frequency,
+            drug_use,
+            exercise_frequency,
+            diet_type,
+            living_situation,
+            education_level,
+            social_support,
+            other_social_factors,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_social_history (
+                patient_id, marital_status, occupation,
+                employment_status, smoking_status,
+                smoking_frequency, years_smoked, alcohol_use,
+                alcohol_frequency, drug_use, exercise_frequency,
+                diet_type, living_situation, education_level,
+                social_support, other_social_factors, notes
+            )
+            VALUES (
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+                $11,$12,$13,$14,$15,$16,$17
+            )
+            RETURNING *`,
+            [
+                patient_id, marital_status, occupation,
+                employment_status, smoking_status,
+                smoking_frequency, years_smoked, alcohol_use,
+                alcohol_frequency, drug_use, exercise_frequency,
+                diet_type, living_situation, education_level,
+                social_support, other_social_factors, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 2. GET ALL PATIENT SOCIAL HISTORY
+app.get('/patient-social-history', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_social_history
+             WHERE is_active = TRUE
+             ORDER BY social_history_id DESC`
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 3. GET SOCIAL HISTORY BY PATIENT ID
+app.get('/patient-social-history/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_social_history
+             WHERE patient_id = $1 AND is_active = TRUE
+             ORDER BY social_history_id DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 4. UPDATE PATIENT SOCIAL HISTORY
+app.put('/patient-social-history/:social_history_id', async (req, res) => {
+    try {
+        const { social_history_id } = req.params;
+
+        const {
+            marital_status,
+            occupation,
+            employment_status,
+            smoking_status,
+            smoking_frequency,
+            years_smoked,
+            alcohol_use,
+            alcohol_frequency,
+            drug_use,
+            exercise_frequency,
+            diet_type,
+            living_situation,
+            education_level,
+            social_support,
+            other_social_factors,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_social_history
+             SET marital_status = $1,
+                 occupation = $2,
+                 employment_status = $3,
+                 smoking_status = $4,
+                 smoking_frequency = $5,
+                 years_smoked = $6,
+                 alcohol_use = $7,
+                 alcohol_frequency = $8,
+                 drug_use = $9,
+                 exercise_frequency = $10,
+                 diet_type = $11,
+                 living_situation = $12,
+                 education_level = $13,
+                 social_support = $14,
+                 other_social_factors = $15,
+                 notes = $16
+             WHERE social_history_id = $17
+               AND is_active = TRUE
+             RETURNING *`,
+            [
+                marital_status, occupation, employment_status,
+                smoking_status, smoking_frequency, years_smoked,
+                alcohol_use, alcohol_frequency, drug_use,
+                exercise_frequency, diet_type, living_situation,
+                education_level, social_support, other_social_factors,
+                notes, social_history_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Social history record not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 5. DELETE PATIENT SOCIAL HISTORY (SOFT DELETE)
+app.delete('/patient-social-history/:social_history_id', async (req, res) => {
+    try {
+        const { social_history_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_social_history
+             SET is_active = FALSE
+             WHERE social_history_id = $1
+               AND is_active = TRUE
+             RETURNING *`,
+            [social_history_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Social history record not found'
+            });
+        }
+
+        res.json({
+            message: 'Social history deleted successfully',
+            record: result.rows[0]
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+
+
+
+
+
+
+//
+
+// ==========================================
+// PATIENT CARE PLANS APIs
+// ==========================================
+
+// 1. CREATE PATIENT CARE PLAN
+app.post('/patient-care-plans', async (req, res) => {
+    try {
+        const {
+            patient_id,
+            care_plan_name,
+            care_plan_type,
+            primary_diagnosis,
+            care_goals,
+            treatment_interventions,
+            responsible_provider,
+            start_date,
+            target_end_date,
+            review_date,
+            status,
+            progress_notes,
+            patient_instructions,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `INSERT INTO patient_care_plans (
+                patient_id, care_plan_name, care_plan_type,
+                primary_diagnosis, care_goals,
+                treatment_interventions, responsible_provider,
+                start_date, target_end_date, review_date,
+                status, progress_notes, patient_instructions, notes
+            )
+            VALUES (
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+                $11,$12,$13,$14
+            )
+            RETURNING *`,
+            [
+                patient_id, care_plan_name, care_plan_type,
+                primary_diagnosis, care_goals,
+                treatment_interventions, responsible_provider,
+                start_date, target_end_date, review_date,
+                status || 'Active', progress_notes,
+                patient_instructions, notes
+            ]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 2. GET ALL PATIENT CARE PLANS
+app.get('/patient-care-plans', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT * FROM patient_care_plans
+             WHERE is_active = TRUE
+             ORDER BY care_plan_id DESC`
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 3. GET CARE PLANS BY PATIENT ID
+app.get('/patient-care-plans/patient/:patient_id', async (req, res) => {
+    try {
+        const { patient_id } = req.params;
+
+        const result = await pool.query(
+            `SELECT * FROM patient_care_plans
+             WHERE patient_id = $1 AND is_active = TRUE
+             ORDER BY care_plan_id DESC`,
+            [patient_id]
+        );
+
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 4. UPDATE PATIENT CARE PLAN
+app.put('/patient-care-plans/:care_plan_id', async (req, res) => {
+    try {
+        const { care_plan_id } = req.params;
+
+        const {
+            care_plan_name,
+            care_plan_type,
+            primary_diagnosis,
+            care_goals,
+            treatment_interventions,
+            responsible_provider,
+            start_date,
+            target_end_date,
+            review_date,
+            status,
+            progress_notes,
+            patient_instructions,
+            notes
+        } = req.body;
+
+        const result = await pool.query(
+            `UPDATE patient_care_plans
+             SET care_plan_name = $1,
+                 care_plan_type = $2,
+                 primary_diagnosis = $3,
+                 care_goals = $4,
+                 treatment_interventions = $5,
+                 responsible_provider = $6,
+                 start_date = $7,
+                 target_end_date = $8,
+                 review_date = $9,
+                 status = $10,
+                 progress_notes = $11,
+                 patient_instructions = $12,
+                 notes = $13
+             WHERE care_plan_id = $14
+               AND is_active = TRUE
+             RETURNING *`,
+            [
+                care_plan_name, care_plan_type,
+                primary_diagnosis, care_goals,
+                treatment_interventions, responsible_provider,
+                start_date, target_end_date, review_date,
+                status, progress_notes, patient_instructions,
+                notes, care_plan_id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Care plan not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+// 5. DELETE PATIENT CARE PLAN (SOFT DELETE)
+app.delete('/patient-care-plans/:care_plan_id', async (req, res) => {
+    try {
+        const { care_plan_id } = req.params;
+
+        const result = await pool.query(
+            `UPDATE patient_care_plans
+             SET is_active = FALSE
+             WHERE care_plan_id = $1
+               AND is_active = TRUE
+             RETURNING *`,
+            [care_plan_id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: 'Care plan not found'
+            });
+        }
+
+        res.json({
+            message: 'Care plan deleted successfully',
+            care_plan: result.rows[0]
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+
+  
+//
+
+
+
+//
+
+
+
+//
+
+// ==========================================
+// CENTRALIZED ERROR HANDLING
+// ==========================================
+app.use((err, req, res, next) => {
+    console.error('Unhandled API error:', err);
+
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    // Handle appointment scheduling conflicts
+    if (err.code === '23P01') {
+        return res.status(409).json({
+            error: 'Appointment conflicts with an existing appointment'
+        });
+    }
+
+    return res.status(500).json({
+        error: 'An unexpected server error occurred'
+    });
+});
+
+
+
+// Start server
+app.listen(process.env.PORT, () => {
+    console.log(`Healthcare API running on port ${process.env.PORT}`);
+});
+
+
+
