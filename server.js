@@ -7152,7 +7152,7 @@ app.get(
 				a.patient_id,
 				p.first_name,
 				p.last_name,
-				a.appointment_date,
+				TO_CHAR(a.appointment_date, 'YYYY-MM-DD"T"HH24:MI:SS') AS appointment_date,
 				a.appointment_type,
 				a.duration_minutes,
 				a.appointment_end,
