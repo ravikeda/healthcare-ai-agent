@@ -4742,6 +4742,71 @@ app.post(
 			}
 
 
+
+			// ==========================================
+			// AI APPOINTMENT LOOKUP BY PROVIDER ONLY
+			// ==========================================
+
+			const appointmentProviderOnlyMatch = message.match(
+					/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|with)\s+(?:provider\s+)?(?:Dr\.?\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,3})\s*[?.!]*$/i
+			);
+
+			if (appointmentProviderOnlyMatch) {
+
+					const status = appointmentProviderOnlyMatch[1]
+							? appointmentProviderOnlyMatch[1].toUpperCase()
+							: null;
+
+					const providerName = appointmentProviderOnlyMatch[2].trim();
+
+					const result = await pool.query(
+							`SELECT
+									a.appointment_id,
+									a.patient_id,
+									p.first_name,
+									p.last_name,
+									a.appointment_date,
+									a.appointment_type,
+									a.provider_name,
+									a.status,
+									a.reason
+							 FROM appointments a
+							 JOIN patients p
+									ON p.patient_id = a.patient_id
+							 WHERE p.is_active = TRUE
+									AND a.provider_name ILIKE '%' || $1 || '%'
+									AND ($2::text IS NULL OR a.status = $2)
+							 ORDER BY a.appointment_date ASC,
+									  a.appointment_id ASC
+							 LIMIT 50`,
+							[providerName, status]
+					);
+
+					const accessibleAppointments = [];
+
+					for (const appointment of result.rows) {
+							if (await hasPatientAccess(req.user, appointment.patient_id)) {
+									accessibleAppointments.push(appointment);
+							}
+					}
+
+					if (accessibleAppointments.length === 0) {
+							return res.json({
+									reply: `No appointments found for provider ${providerName}${status ? ` with status ${status}` : ''}.`
+							});
+					}
+
+					return res.json({
+							reply: 'Appointments retrieved successfully.',
+							provider_name: providerName,
+							status,
+							appointment_count: accessibleAppointments.length,
+							appointments: accessibleAppointments
+					});
+			}
+
+
+
 			// ==========================================
 			// AI APPOINTMENT LOOKUP BY PROVIDER AND TYPE
 			// ==========================================
