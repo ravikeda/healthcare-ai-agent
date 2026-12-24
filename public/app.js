@@ -16,6 +16,9 @@ let patients = [];
 let selectedPatientId = null;
 let selectedAppointmentId = null;
 
+let masterProviders = [];
+let masterAppointmentTypes = [];
+
 // Generate a conversation ID accepted by the backend.
 function createConversationId() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') {
@@ -120,6 +123,11 @@ function showAssistantScreen() {
             <button type="button" id="appointmentsTab" class="nav-tab">
                 Appointments
             </button>
+            ${currentUser.role === 'admin' ? `
+                <button type="button" id="masterDataTab" class="nav-tab">
+                    Master Data
+                </button>
+            ` : ''}
         </nav>
 
         <section id="assistantView" class="app-view">
@@ -302,13 +310,13 @@ function showAssistantScreen() {
                 </div>
 
                 <div class="patients-toolbar-actions">
-				
-				
+
+
 					<button type="button" id="addAppointmentButton"
 						class="login-button">
 						Add Appointment
 					</button>
-				
+
                     <button type="button" id="refreshAppointmentsButton"
                         class="secondary-button">
                         Refresh
@@ -340,17 +348,21 @@ function showAssistantScreen() {
 								name="appointment_date" required>
 						</div>
 
+
 						<div class="form-field">
-							<label for="newAppointmentType">Appointment Type *</label>
-							<input type="text" id="newAppointmentType"
-								name="appointment_type" maxlength="100"
-								placeholder="e.g. Consultation" required>
+								<label for="newAppointmentType">Appointment Type *</label>
+								<select id="newAppointmentType"
+										name="appointment_type" required>
+										<option value="">Select appointment type</option>
+								</select>
 						</div>
 
 						<div class="form-field">
-							<label for="newAppointmentProvider">Provider</label>
-							<input type="text" id="newAppointmentProvider"
-								name="provider_name" maxlength="150">
+								<label for="newAppointmentProvider">Provider *</label>
+								<select id="newAppointmentProvider"
+										name="provider_name" required>
+										<option value="">Select provider</option>
+								</select>
 						</div>
 
 						<div class="form-field">
@@ -425,6 +437,122 @@ function showAssistantScreen() {
             <p id="appointmentResultsCount" class="patient-results-count"></p>
         </section>
 
+        <section id="masterDataView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Master Data Management</h2>
+                    <p>Manage authorized providers and appointment types.</p>
+                </div>
+                <button type="button" id="refreshMasterDataButton"
+                    class="secondary-button">
+                    Refresh
+                </button>
+            </div>
+
+            <p id="masterDataStatus" class="patients-status" role="status"></p>
+
+            <section class="add-patient-section">
+                <h3>Provider Master</h3>
+
+                <form id="providerMasterForm">
+                    <input type="hidden" id="providerMasterId">
+
+                    <div class="add-patient-grid">
+                        <div class="form-field">
+                            <label for="providerMasterName">Provider Name *</label>
+                            <input id="providerMasterName" required maxlength="150">
+                        </div>
+                        <div class="form-field">
+                            <label for="providerMasterSpecialty">Specialty</label>
+                            <input id="providerMasterSpecialty" maxlength="150">
+                        </div>
+                        <div class="form-field">
+                            <label for="providerMasterNpi">NPI Number</label>
+                            <input id="providerMasterNpi" maxlength="20">
+                        </div>
+                        <div class="form-field">
+                            <label for="providerMasterEmail">Email</label>
+                            <input id="providerMasterEmail" type="email" maxlength="255">
+                        </div>
+                        <div class="form-field">
+                            <label for="providerMasterPhone">Phone</label>
+                            <input id="providerMasterPhone" maxlength="30">
+                        </div>
+                    </div>
+
+                    <button type="submit" class="login-button" id="saveProviderMasterButton">
+                        Add Provider
+                    </button>
+                    <button type="button" class="secondary-button"
+                        id="cancelProviderMasterButton">
+                        Clear
+                    </button>
+                </form>
+
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>Specialty</th>
+                                <th>NPI</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="providerMasterTableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="add-patient-section">
+                <h3>Appointment Type Master</h3>
+
+                <form id="appointmentTypeMasterForm">
+                    <input type="hidden" id="appointmentTypeMasterId">
+
+                    <div class="add-patient-grid">
+                        <div class="form-field">
+                            <label for="appointmentTypeMasterName">Appointment Type *</label>
+                            <input id="appointmentTypeMasterName" required maxlength="100">
+                        </div>
+                        <div class="form-field">
+                            <label for="appointmentTypeMasterDuration">Default Duration (minutes) *</label>
+                            <input id="appointmentTypeMasterDuration"
+                                type="number" min="1" max="1440" value="30" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="appointmentTypeMasterDescription">Description</label>
+                            <input id="appointmentTypeMasterDescription">
+                        </div>
+                    </div>
+
+                    <button type="submit" class="login-button"
+                        id="saveAppointmentTypeMasterButton">
+                        Add Appointment Type
+                    </button>
+                    <button type="button" class="secondary-button"
+                        id="cancelAppointmentTypeMasterButton">
+                        Clear
+                    </button>
+                </form>
+
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Appointment Type</th>
+                                <th>Default Duration</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="appointmentTypeMasterTableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+        </section>
+
         <section id="appointmentDetailsView" class="app-view" hidden>
             <div class="patients-toolbar">
                 <div>
@@ -477,6 +605,35 @@ function showAssistantScreen() {
     document.getElementById('appointmentsTab')
         .addEventListener('click', () => switchView('appointments'));
 
+    const masterDataTab = document.getElementById('masterDataTab');
+
+    if (masterDataTab && currentUser?.role === 'admin') {
+        masterDataTab.addEventListener('click', () => {
+            switchView('masterData');
+        });
+
+        document.getElementById('refreshMasterDataButton')
+            .addEventListener('click', loadMasterData);
+
+        document.getElementById('providerMasterForm')
+            .addEventListener('submit', saveProviderMaster);
+
+        document.getElementById('cancelProviderMasterButton')
+            .addEventListener('click', resetProviderMasterForm);
+
+        document.getElementById('providerMasterTableBody')
+            .addEventListener('click', handleProviderMasterAction);
+
+        document.getElementById('appointmentTypeMasterForm')
+            .addEventListener('submit', saveAppointmentTypeMaster);
+
+        document.getElementById('cancelAppointmentTypeMasterButton')
+            .addEventListener('click', resetAppointmentTypeMasterForm);
+
+        document.getElementById('appointmentTypeMasterTableBody')
+            .addEventListener('click', handleAppointmentTypeMasterAction);
+    }
+
     document.getElementById('refreshAppointmentsButton')
         .addEventListener('click', loadAppointments);
 
@@ -484,20 +641,40 @@ function showAssistantScreen() {
 
 	document.getElementById('addAppointmentButton')
 		.addEventListener('click', async () => {
-			const section = document.getElementById('addAppointmentFormSection');
+				const section = document.getElementById('addAppointmentFormSection');
+				const status = document.getElementById('addAppointmentStatus');
 
-			if (section.hidden) {
-				if (patients.length === 0) {
-					await loadPatients();
+				if (section.hidden) {
+						try {
+								status.textContent = 'Loading appointment options...';
+
+								if (patients.length === 0) {
+										await loadPatients();
+								}
+
+								populateAppointmentPatients();
+
+								await Promise.all([
+										loadAppointmentTypes(),
+										loadAppointmentProviders()
+								]);
+
+								status.textContent = '';
+								section.hidden = false;
+
+								document.getElementById('newAppointmentPatient').focus();
+
+						} catch (error) {
+								console.error('Appointment form loading error:', error);
+								status.textContent =
+										'Unable to load appointment options. Please refresh and try again.';
+						}
+				} else {
+						section.hidden = true;
+						status.textContent = '';
 				}
-
-				populateAppointmentPatients();
-				section.hidden = false;
-				document.getElementById('newAppointmentPatient').focus();
-			} else {
-				section.hidden = true;
-			}
 		});
+
 
 	document.getElementById('cancelAddAppointmentButton')
 		.addEventListener('click', () => {
@@ -509,6 +686,20 @@ function showAssistantScreen() {
 	document.getElementById('addAppointmentForm')
 		.addEventListener('submit', submitNewAppointment);
 
+
+	// Set default duration when appointment type changes.
+	document.getElementById('newAppointmentType')
+		.addEventListener('change', (event) => {
+			const selectedOption = event.target.selectedOptions[0];
+			const durationInput =
+				document.getElementById('newAppointmentDuration');
+
+			if (selectedOption && selectedOption.dataset.duration) {
+				durationInput.value = selectedOption.dataset.duration;
+			} else {
+				durationInput.value = '';
+			}
+		});
 
     document.getElementById('appointmentSearch')
         .addEventListener('input', renderAppointments);
@@ -571,28 +762,37 @@ function switchView(view) {
     const assistantView = document.getElementById('assistantView');
     const patientsView = document.getElementById('patientsView');
     const appointmentsView = document.getElementById('appointmentsView');
+    const masterDataView = document.getElementById('masterDataView');
     const patientDetailsView = document.getElementById('patientDetailsView');
     const appointmentDetailsView = document.getElementById('appointmentDetailsView');
 
     const assistantTab = document.getElementById('assistantTab');
     const patientsTab = document.getElementById('patientsTab');
     const appointmentsTab = document.getElementById('appointmentsTab');
+    const masterDataTab = document.getElementById('masterDataTab');
 
     assistantView.hidden = view !== 'assistant';
     patientsView.hidden = view !== 'patients';
     appointmentsView.hidden = view !== 'appointments';
+    masterDataView.hidden = view !== 'masterData';
     patientDetailsView.hidden = view !== 'details';
     appointmentDetailsView.hidden = view !== 'appointmentDetails';
 
     assistantTab.classList.toggle('active', view === 'assistant');
+
     patientsTab.classList.toggle(
         'active',
         view === 'patients' || view === 'details'
     );
+
     appointmentsTab.classList.toggle(
         'active',
         view === 'appointments' || view === 'appointmentDetails'
     );
+
+    if (masterDataTab) {
+        masterDataTab.classList.toggle('active', view === 'masterData');
+    }
 
     if (view === 'patients' && patients.length === 0) {
         loadPatients();
@@ -601,7 +801,12 @@ function switchView(view) {
     if (view === 'appointments' && appointments.length === 0) {
         loadAppointments();
     }
+
+    if (view === 'masterData' && currentUser?.role === 'admin') {
+        loadMasterData();
+    }
 }
+
 
 // Submit a new patient using the existing protected API.
 async function submitNewPatient(event) {
@@ -859,6 +1064,460 @@ function populateAppointmentPatients() {
 }
 
 
+// Load active appointment types from the master-data API.
+async function loadAppointmentTypes() {
+    const select = document.getElementById('newAppointmentType');
+
+    const response = await fetch('/api/master-data/appointment-types', {
+        headers: {
+            'Authorization': `Bearer ${authToken}`
+        }
+    });
+
+    if (!response.ok) {
+        throw new Error('Unable to load appointment types');
+    }
+
+    const data = await response.json();
+
+    select.replaceChildren();
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Select appointment type';
+    select.appendChild(placeholder);
+
+    data.appointment_types.forEach((item) => {
+        const option = document.createElement('option');
+        option.value = item.appointment_type_name;
+        option.textContent = item.appointment_type_name;
+        option.dataset.duration = item.default_duration_minutes;
+        select.appendChild(option);
+    });
+}
+
+
+// Load active providers from the master-data API.
+async function loadAppointmentProviders() {
+    const select = document.getElementById('newAppointmentProvider');
+
+    const response = await fetch('/api/master-data/providers', {
+        headers: {
+            'Authorization': `Bearer ${authToken}`
+        }
+    });
+
+    if (!response.ok) {
+        throw new Error('Unable to load providers');
+    }
+
+    const data = await response.json();
+
+    select.replaceChildren();
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Select provider';
+    select.appendChild(placeholder);
+
+    data.providers.forEach((item) => {
+        const option = document.createElement('option');
+        option.value = item.provider_name;
+        option.textContent = item.provider_name;
+        select.appendChild(option);
+    });
+}
+
+// Refresh appointment dropdowns after master-data changes.
+async function refreshAppointmentDropdowns() {
+    const typeSelect = document.getElementById('newAppointmentType');
+    const providerSelect = document.getElementById('newAppointmentProvider');
+
+    if (!typeSelect || !providerSelect) return;
+
+    const selectedType = typeSelect.value;
+    const selectedProvider = providerSelect.value;
+
+    await Promise.all([
+        loadAppointmentTypes(),
+        loadAppointmentProviders()
+    ]);
+
+    // Preserve selections when the records are still active.
+    if ([...typeSelect.options].some(option => option.value === selectedType)) {
+        typeSelect.value = selectedType;
+    }
+
+    if ([...providerSelect.options].some(option => option.value === selectedProvider)) {
+        providerSelect.value = selectedProvider;
+    }
+}
+
+
+// Load provider and appointment-type master records for administrators.
+async function loadMasterData() {
+    const status = document.getElementById('masterDataStatus');
+
+    if (!authToken || currentUser?.role !== 'admin') {
+        status.textContent = 'Administrator access is required.';
+        return;
+    }
+
+    status.textContent = 'Loading master data...';
+
+    try {
+        const headers = {
+            'Authorization': `Bearer ${authToken}`
+        };
+
+        const [providerResponse, typeResponse] = await Promise.all([
+            fetch('/api/master-data/providers?include_inactive=true', { headers }),
+            fetch('/api/master-data/appointment-types?include_inactive=true', { headers })
+        ]);
+
+        if (!providerResponse.ok || !typeResponse.ok) {
+            throw new Error('Unable to retrieve master data.');
+        }
+
+        const providerData = await providerResponse.json();
+        const typeData = await typeResponse.json();
+
+        masterProviders = providerData.providers || [];
+        masterAppointmentTypes = typeData.appointment_types || [];
+
+        const providerBody = document.getElementById('providerMasterTableBody');
+        const typeBody = document.getElementById('appointmentTypeMasterTableBody');
+
+        providerBody.replaceChildren();
+        typeBody.replaceChildren();
+
+        masterProviders.forEach((provider) => {
+            const row = document.createElement('tr');
+
+            row.innerHTML = `
+                <td>${escapeHTML(provider.provider_name || '')}</td>
+                <td>${escapeHTML(provider.specialty || '')}</td>
+                <td>${escapeHTML(provider.npi_number || '')}</td>
+                <td>${provider.is_active ? 'Active' : 'Inactive'}</td>
+                <td>
+                    <button type="button" class="secondary-button"
+                        data-provider-edit="${provider.provider_id}">
+                        Edit
+                    </button>
+                    <button type="button" class="secondary-button"
+                        data-provider-toggle="${provider.provider_id}">
+                        ${provider.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                </td>
+            `;
+
+            providerBody.appendChild(row);
+        });
+
+        masterAppointmentTypes.forEach((item) => {
+            const row = document.createElement('tr');
+
+            row.innerHTML = `
+                <td>${escapeHTML(item.appointment_type_name || '')}</td>
+                <td>${escapeHTML(String(item.default_duration_minutes))} minutes</td>
+                <td>${item.is_active ? 'Active' : 'Inactive'}</td>
+                <td>
+                    <button type="button" class="secondary-button"
+                        data-type-edit="${item.appointment_type_id}">
+                        Edit
+                    </button>
+                    <button type="button" class="secondary-button"
+                        data-type-toggle="${item.appointment_type_id}">
+                        ${item.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                </td>
+            `;
+
+            typeBody.appendChild(row);
+        });
+
+        status.textContent = 'Master data loaded successfully.';
+
+    } catch (error) {
+        console.error('Master data loading error:', error);
+        status.textContent = 'Unable to load master data. Please try again.';
+    }
+}
+
+
+let editingProviderIsActive = true;
+
+function resetProviderMasterForm() {
+    document.getElementById('providerMasterForm').reset();
+    document.getElementById('providerMasterId').value = '';
+    editingProviderIsActive = true;
+    document.getElementById('saveProviderMasterButton').textContent =
+        'Add Provider';
+}
+
+async function saveProviderMaster(event) {
+    event.preventDefault();
+
+    const status = document.getElementById('masterDataStatus');
+    const id = document.getElementById('providerMasterId').value;
+
+    const payload = {
+        provider_name: document.getElementById('providerMasterName').value.trim(),
+        specialty: document.getElementById('providerMasterSpecialty').value.trim(),
+        npi_number: document.getElementById('providerMasterNpi').value.trim(),
+        email: document.getElementById('providerMasterEmail').value.trim(),
+        phone: document.getElementById('providerMasterPhone').value.trim()
+    };
+
+    if (id) {
+        payload.is_active = editingProviderIsActive;
+    }
+
+    try {
+        const response = await fetch(
+            id ? `/api/master-data/providers/${id}` : '/api/master-data/providers',
+            {
+                method: id ? 'PUT' : 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${authToken}`
+                },
+                body: JSON.stringify(payload)
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.message || 'Unable to save provider.');
+        }
+
+        status.textContent = data.message || 'Provider saved successfully.';
+        resetProviderMasterForm();
+        await loadMasterData();
+		await refreshAppointmentDropdowns();
+
+    } catch (error) {
+        console.error('Provider save error:', error);
+        status.textContent = error.message;
+    }
+}
+
+async function handleProviderMasterAction(event) {
+    const editButton = event.target.closest('[data-provider-edit]');
+    const toggleButton = event.target.closest('[data-provider-toggle]');
+
+    if (editButton) {
+        const provider = masterProviders.find(
+            item => String(item.provider_id) === editButton.dataset.providerEdit
+        );
+
+        if (!provider) return;
+
+        document.getElementById('providerMasterId').value = provider.provider_id;
+        document.getElementById('providerMasterName').value = provider.provider_name || '';
+        document.getElementById('providerMasterSpecialty').value = provider.specialty || '';
+        document.getElementById('providerMasterNpi').value = provider.npi_number || '';
+        document.getElementById('providerMasterEmail').value = provider.email || '';
+        document.getElementById('providerMasterPhone').value = provider.phone || '';
+
+        editingProviderIsActive = provider.is_active;
+        document.getElementById('saveProviderMasterButton').textContent =
+            'Update Provider';
+
+        return;
+    }
+
+    if (toggleButton) {
+        const provider = masterProviders.find(
+            item => String(item.provider_id) === toggleButton.dataset.providerToggle
+        );
+
+        if (!provider) return;
+
+        try {
+            const response = await fetch(
+                `/api/master-data/providers/${provider.provider_id}`,
+                {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${authToken}`
+                    },
+                    body: JSON.stringify({
+                        provider_name: provider.provider_name,
+                        specialty: provider.specialty,
+                        npi_number: provider.npi_number,
+                        email: provider.email,
+                        phone: provider.phone,
+                        is_active: !provider.is_active
+                    })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.message || 'Unable to update provider.');
+            }
+
+            document.getElementById('masterDataStatus').textContent =
+                data.message || 'Provider status updated.';
+
+            await loadMasterData();
+			await refreshAppointmentDropdowns();
+
+        } catch (error) {
+            console.error('Provider status error:', error);
+            document.getElementById('masterDataStatus').textContent =
+                error.message;
+        }
+    }
+}
+
+
+let editingAppointmentTypeIsActive = true;
+
+function resetAppointmentTypeMasterForm() {
+    document.getElementById('appointmentTypeMasterForm').reset();
+    document.getElementById('appointmentTypeMasterId').value = '';
+    editingAppointmentTypeIsActive = true;
+    document.getElementById('saveAppointmentTypeMasterButton').textContent =
+        'Add Appointment Type';
+}
+
+async function saveAppointmentTypeMaster(event) {
+    event.preventDefault();
+
+    const status = document.getElementById('masterDataStatus');
+    const id = document.getElementById('appointmentTypeMasterId').value;
+
+    const payload = {
+        appointment_type_name:
+            document.getElementById('appointmentTypeMasterName').value.trim(),
+        default_duration_minutes:
+            Number(document.getElementById('appointmentTypeMasterDuration').value),
+        description:
+            document.getElementById('appointmentTypeMasterDescription').value.trim()
+    };
+
+    if (id) {
+        payload.is_active = editingAppointmentTypeIsActive;
+    }
+
+    try {
+        const response = await fetch(
+            id
+                ? `/api/master-data/appointment-types/${id}`
+                : '/api/master-data/appointment-types',
+            {
+                method: id ? 'PUT' : 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${authToken}`
+                },
+                body: JSON.stringify(payload)
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.message || 'Unable to save appointment type.');
+        }
+
+        status.textContent =
+            data.message || 'Appointment type saved successfully.';
+
+        resetAppointmentTypeMasterForm();
+        await loadMasterData();
+		await refreshAppointmentDropdowns();
+
+    } catch (error) {
+        console.error('Appointment type save error:', error);
+        status.textContent = error.message;
+    }
+}
+
+async function handleAppointmentTypeMasterAction(event) {
+    const editButton = event.target.closest('[data-type-edit]');
+    const toggleButton = event.target.closest('[data-type-toggle]');
+
+    if (editButton) {
+        const item = masterAppointmentTypes.find(
+            record =>
+                String(record.appointment_type_id) === editButton.dataset.typeEdit
+        );
+
+        if (!item) return;
+
+        document.getElementById('appointmentTypeMasterId').value =
+            item.appointment_type_id;
+
+        document.getElementById('appointmentTypeMasterName').value =
+            item.appointment_type_name || '';
+
+        document.getElementById('appointmentTypeMasterDuration').value =
+            item.default_duration_minutes || 30;
+
+        document.getElementById('appointmentTypeMasterDescription').value =
+            item.description || '';
+
+        editingAppointmentTypeIsActive = item.is_active;
+
+        document.getElementById('saveAppointmentTypeMasterButton').textContent =
+            'Update Appointment Type';
+
+        return;
+    }
+
+    if (toggleButton) {
+        const item = masterAppointmentTypes.find(
+            record =>
+                String(record.appointment_type_id) === toggleButton.dataset.typeToggle
+        );
+
+        if (!item) return;
+
+        try {
+            const response = await fetch(
+                `/api/master-data/appointment-types/${item.appointment_type_id}`,
+                {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${authToken}`
+                    },
+                    body: JSON.stringify({
+                        appointment_type_name: item.appointment_type_name,
+                        default_duration_minutes: item.default_duration_minutes,
+                        description: item.description,
+                        is_active: !item.is_active
+                    })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(
+                    data.message || 'Unable to update appointment type.'
+                );
+            }
+
+            document.getElementById('masterDataStatus').textContent =
+                data.message || 'Appointment type status updated.';
+
+            await loadMasterData();
+			await refreshAppointmentDropdowns();
+
+        } catch (error) {
+            console.error('Appointment type status error:', error);
+            document.getElementById('masterDataStatus').textContent =
+                error.message;
+        }
+    }
+}
 
 
 // Submit a new appointment to the protected appointments API.
@@ -898,8 +1557,19 @@ async function submitNewAppointment(event) {
         return;
     }
 
-    if (!appointmentDate || !appointmentType) {
-        status.textContent = 'Please enter the appointment date and type.';
+
+    if (!appointmentDate) {
+        status.textContent = 'Please select an appointment date and time.';
+        return;
+    }
+
+    if (!appointmentType) {
+        status.textContent = 'Please select an appointment type.';
+        return;
+    }
+
+    if (!providerName) {
+        status.textContent = 'Please select a provider.';
         return;
     }
 

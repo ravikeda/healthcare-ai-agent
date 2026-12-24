@@ -258,9 +258,9 @@ const pool = new Pool({
     database: process.env.DB_NAME,
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
-    ssl: {
-        rejectUnauthorized: true
-    }
+	ssl: ['localhost', '127.0.0.1', '::1'].includes(process.env.DB_HOST)
+		? false
+		: { rejectUnauthorized: true }
 });
 
 
@@ -341,7 +341,6 @@ setInterval(
 
 
 
-
 // ==========================================
 // SHARED APPOINTMENT CREATION
 // ==========================================
@@ -418,24 +417,95 @@ async function createAppointmentRecord({
         };
     }
 
-    // Determine and validate duration
-    const appointmentDuration =
-        duration_minutes ?? getDefaultAppointmentDuration(appointment_type);
-
+    // Require an appointment type and provider
     if (
-        !Number.isInteger(appointmentDuration) ||
-        appointmentDuration < 1 ||
-        appointmentDuration > 1440
+        typeof appointment_type !== 'string' ||
+        !appointment_type.trim()
     ) {
         return {
             statusCode: 400,
-            body: {
-                error: 'Duration must be a whole number between 1 and 1440 minutes'
-            }
+            body: { error: 'Appointment type is required' }
+        };
+    }
+
+    if (
+        typeof provider_name !== 'string' ||
+        !provider_name.trim()
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'An active provider is required' }
         };
     }
 
     try {
+
+        // Verify appointment type against active master records
+        const typeResult = await pool.query(
+            `SELECT appointment_type_name,
+                    default_duration_minutes
+             FROM appointment_type_master
+             WHERE LOWER(TRIM(appointment_type_name)) =
+                   LOWER(TRIM($1))
+             AND is_active = TRUE`,
+            [appointment_type]
+        );
+
+        if (typeResult.rows.length === 0) {
+            return {
+                statusCode: 400,
+                body: {
+                    error: 'Invalid or inactive appointment type'
+                }
+            };
+        }
+
+        // Verify provider against active master records
+        const providerResult = await pool.query(
+            `SELECT provider_name
+             FROM provider_master
+             WHERE LOWER(TRIM(provider_name)) =
+                   LOWER(TRIM($1))
+             AND is_active = TRUE`,
+            [provider_name]
+        );
+
+        if (providerResult.rows.length === 0) {
+            return {
+                statusCode: 400,
+                body: {
+                    error: 'Invalid or inactive provider'
+                }
+            };
+        }
+
+        // Use official master-data names
+        const officialAppointmentType =
+            typeResult.rows[0].appointment_type_name;
+
+        const officialProviderName =
+            providerResult.rows[0].provider_name;
+
+        // Use master-data default duration unless overridden
+        const appointmentDuration =
+            duration_minutes === undefined ||
+            duration_minutes === null ||
+            duration_minutes === ''
+                ? Number(typeResult.rows[0].default_duration_minutes)
+                : Number(duration_minutes);
+
+        if (
+            !Number.isInteger(appointmentDuration) ||
+            appointmentDuration < 1 ||
+            appointmentDuration > 1440
+        ) {
+            return {
+                statusCode: 400,
+                body: {
+                    error: 'Duration must be a whole number between 1 and 1440 minutes'
+                }
+            };
+        }
 
         const result = await pool.query(
             `INSERT INTO appointments
@@ -463,9 +533,9 @@ async function createAppointmentRecord({
             [
                 patientId,
                 appointment_date,
-                appointment_type,
+                officialAppointmentType,
                 appointmentDuration,
-                provider_name,
+                officialProviderName,
                 statusResult.value,
                 reason
             ]
@@ -507,7 +577,6 @@ async function createAppointmentRecord({
         };
     }
 }
-
 
 
 
@@ -5930,6 +5999,477 @@ const validateRequest = (req, res, next) => {
 
 
 // ==========================================
+// MASTER DATA API - PROVIDERS
+// ==========================================
+
+app.get(
+    '/api/master-data/providers',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const includeInactive =
+                req.user.role === 'admin' &&
+                req.query.include_inactive === 'true';
+
+            const result = await pool.query(
+                `SELECT provider_id, provider_name, specialty,
+                        npi_number, email, phone, is_active
+                 FROM provider_master
+                 WHERE ($1::boolean = TRUE OR is_active = TRUE)
+                 ORDER BY provider_name ASC`,
+                [includeInactive]
+            );
+
+            res.status(200).json({
+                success: true,
+                providers: result.rows
+            });
+        } catch (error) {
+            console.error('Get providers error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to retrieve providers'
+            });
+        }
+    }
+);
+
+
+// ==========================================
+// MASTER DATA API - APPOINTMENT TYPES
+// ==========================================
+
+app.get(
+    '/api/master-data/appointment-types',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const includeInactive =
+                req.user.role === 'admin' &&
+                req.query.include_inactive === 'true';
+
+            const result = await pool.query(
+                `SELECT appointment_type_id, appointment_type_name,
+                        default_duration_minutes, description, is_active
+                 FROM appointment_type_master
+                 WHERE ($1::boolean = TRUE OR is_active = TRUE)
+                 ORDER BY appointment_type_name ASC`,
+                [includeInactive]
+            );
+
+            res.status(200).json({
+                success: true,
+                appointment_types: result.rows
+            });
+        } catch (error) {
+            console.error('Get appointment types error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to retrieve appointment types'
+            });
+        }
+    }
+);
+
+
+
+// ==========================================
+// MASTER DATA API - CREATE PROVIDER (ADMIN)
+// ==========================================
+
+app.post(
+    '/api/master-data/providers',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const {
+                provider_name,
+                specialty,
+                npi_number,
+                email,
+                phone
+            } = req.body;
+
+            if (
+                typeof provider_name !== 'string' ||
+                !provider_name.trim() ||
+                provider_name.trim().length > 150
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A valid provider name is required (maximum 150 characters)'
+                });
+            }
+
+            const result = await pool.query(
+                `INSERT INTO provider_master
+                    (provider_name, specialty, npi_number, email, phone)
+                 VALUES ($1, $2, $3, $4, $5)
+                 RETURNING provider_id, provider_name, specialty,
+                           npi_number, email, phone, is_active`,
+                [
+                    provider_name.trim(),
+                    specialty?.trim() || null,
+                    npi_number?.trim() || null,
+                    email?.trim() || null,
+                    phone?.trim() || null
+                ]
+            );
+
+            res.status(201).json({
+                success: true,
+                message: 'Provider created successfully',
+                provider: result.rows[0]
+            });
+        } catch (error) {
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'A provider with this name already exists'
+                });
+            }
+
+            console.error('Create provider error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to create provider'
+            });
+        }
+    }
+);
+
+
+
+// ==========================================
+// MASTER DATA API - UPDATE PROVIDER (ADMIN)
+// ==========================================
+
+app.put(
+    '/api/master-data/providers/:id',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const providerId = Number(req.params.id);
+
+            if (!Number.isInteger(providerId) || providerId <= 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid provider ID'
+                });
+            }
+
+            const {
+                provider_name,
+                specialty,
+                npi_number,
+                email,
+                phone,
+                is_active
+            } = req.body;
+
+            if (
+                typeof provider_name !== 'string' ||
+                !provider_name.trim() ||
+                provider_name.trim().length > 150
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A valid provider name is required (maximum 150 characters)'
+                });
+            }
+
+            const optionalFields = [
+                ['specialty', specialty, 150],
+                ['npi_number', npi_number, 20],
+                ['email', email, 255],
+                ['phone', phone, 30]
+            ];
+
+            for (const [field, value, maxLength] of optionalFields) {
+                if (
+                    value !== undefined &&
+                    value !== null &&
+                    (typeof value !== 'string' || value.trim().length > maxLength)
+                ) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `Invalid ${field}; maximum length is ${maxLength} characters`
+                    });
+                }
+            }
+
+            if (
+                is_active !== undefined &&
+                typeof is_active !== 'boolean'
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'is_active must be true or false'
+                });
+            }
+
+            const result = await pool.query(
+                `UPDATE provider_master
+                 SET provider_name = $1,
+                     specialty = $2,
+                     npi_number = $3,
+                     email = $4,
+                     phone = $5,
+                     is_active = COALESCE($6, is_active),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE provider_id = $7
+                 RETURNING provider_id, provider_name, specialty,
+                           npi_number, email, phone, is_active`,
+                [
+                    provider_name.trim(),
+                    specialty?.trim() || null,
+                    npi_number?.trim() || null,
+                    email?.trim() || null,
+                    phone?.trim() || null,
+                    is_active ?? null,
+                    providerId
+                ]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Provider not found'
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: 'Provider updated successfully',
+                provider: result.rows[0]
+            });
+
+        } catch (error) {
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'A provider with this name already exists'
+                });
+            }
+
+            console.error('Update provider error:', error);
+
+            res.status(500).json({
+                success: false,
+                message: 'Unable to update provider'
+            });
+        }
+    }
+);
+
+
+
+// ==========================================
+// MASTER DATA API - UPDATE APPOINTMENT TYPE (ADMIN)
+// ==========================================
+
+app.put(
+    '/api/master-data/appointment-types/:id',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const appointmentTypeId = Number(req.params.id);
+
+            if (
+                !Number.isInteger(appointmentTypeId) ||
+                appointmentTypeId <= 0
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid appointment type ID'
+                });
+            }
+
+            const {
+                appointment_type_name,
+                default_duration_minutes,
+                description,
+                is_active
+            } = req.body;
+
+            const duration = Number(default_duration_minutes);
+
+            if (
+                typeof appointment_type_name !== 'string' ||
+                !appointment_type_name.trim() ||
+                appointment_type_name.trim().length > 100
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A valid appointment type name is required (maximum 100 characters)'
+                });
+            }
+
+            if (
+                !Number.isInteger(duration) ||
+                duration < 1 ||
+                duration > 1440
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Default duration must be between 1 and 1440 minutes'
+                });
+            }
+
+            if (
+                description !== undefined &&
+                description !== null &&
+                (typeof description !== 'string' || description.length > 2000)
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Description must be a string of no more than 2000 characters'
+                });
+            }
+
+            if (
+                is_active !== undefined &&
+                typeof is_active !== 'boolean'
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'is_active must be true or false'
+                });
+            }
+
+            const result = await pool.query(
+                `UPDATE appointment_type_master
+                 SET appointment_type_name = $1,
+                     default_duration_minutes = $2,
+                     description = $3,
+                     is_active = COALESCE($4, is_active),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE appointment_type_id = $5
+                 RETURNING appointment_type_id, appointment_type_name,
+                           default_duration_minutes, description, is_active`,
+                [
+                    appointment_type_name.trim(),
+                    duration,
+                    description?.trim() || null,
+                    is_active ?? null,
+                    appointmentTypeId
+                ]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Appointment type not found'
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: 'Appointment type updated successfully',
+                appointment_type: result.rows[0]
+            });
+
+        } catch (error) {
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'This appointment type already exists'
+                });
+            }
+
+            console.error('Update appointment type error:', error);
+
+            res.status(500).json({
+                success: false,
+                message: 'Unable to update appointment type'
+            });
+        }
+    }
+);
+
+
+// ==========================================
+// MASTER DATA API - CREATE APPOINTMENT TYPE (ADMIN)
+// ==========================================
+
+app.post(
+    '/api/master-data/appointment-types',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const {
+                appointment_type_name,
+                default_duration_minutes,
+                description
+            } = req.body;
+
+            const duration = Number(default_duration_minutes ?? 30);
+
+            if (
+                typeof appointment_type_name !== 'string' ||
+                !appointment_type_name.trim() ||
+                appointment_type_name.trim().length > 100
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A valid appointment type name is required (maximum 100 characters)'
+                });
+            }
+
+            if (
+                !Number.isInteger(duration) ||
+                duration < 1 ||
+                duration > 1440
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Default duration must be between 1 and 1440 minutes'
+                });
+            }
+
+            const result = await pool.query(
+                `INSERT INTO appointment_type_master
+                    (appointment_type_name, default_duration_minutes, description)
+                 VALUES ($1, $2, $3)
+                 RETURNING appointment_type_id, appointment_type_name,
+                           default_duration_minutes, description, is_active`,
+                [
+                    appointment_type_name.trim(),
+                    duration,
+                    description?.trim() || null
+                ]
+            );
+
+            res.status(201).json({
+                success: true,
+                message: 'Appointment type created successfully',
+                appointment_type: result.rows[0]
+            });
+        } catch (error) {
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'This appointment type already exists'
+                });
+            }
+
+            console.error('Create appointment type error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to create appointment type'
+            });
+        }
+    }
+);
+
+
+// ==========================================
 // RBAC TEST API 1 - ADMIN ONLY
 // ==========================================
 
@@ -7272,6 +7812,64 @@ app.put(
                 });
             }
 
+            // Require appointment type and provider
+            if (
+                typeof appointment_type !== 'string' ||
+                !appointment_type.trim()
+            ) {
+                return res.status(400).json({
+                    error: 'Appointment type is required'
+                });
+            }
+
+            if (
+                typeof provider_name !== 'string' ||
+                !provider_name.trim()
+            ) {
+                return res.status(400).json({
+                    error: 'Provider is required'
+                });
+            }
+
+            // Validate active appointment type
+            const typeMasterResult = await pool.query(
+                `SELECT appointment_type_name
+                 FROM appointment_type_master
+                 WHERE LOWER(TRIM(appointment_type_name)) =
+                       LOWER(TRIM($1))
+                   AND is_active = TRUE`,
+                [appointment_type]
+            );
+
+            if (typeMasterResult.rows.length === 0) {
+                return res.status(400).json({
+                    error: 'Invalid or inactive appointment type'
+                });
+            }
+
+            // Validate active provider
+            const providerMasterResult = await pool.query(
+                `SELECT provider_name
+                 FROM provider_master
+                 WHERE LOWER(TRIM(provider_name)) =
+                       LOWER(TRIM($1))
+                   AND is_active = TRUE`,
+                [provider_name]
+            );
+
+            if (providerMasterResult.rows.length === 0) {
+                return res.status(400).json({
+                    error: 'Invalid or inactive provider'
+                });
+            }
+
+            // Use official master-data names
+            const officialAppointmentType =
+                typeMasterResult.rows[0].appointment_type_name;
+
+            const officialProviderName =
+                providerMasterResult.rows[0].provider_name;
+
 
 			const result = await pool.query(
 				`UPDATE appointments
@@ -7299,13 +7897,13 @@ app.put(
 					)
 				 RETURNING *`,
 				[
-					appointment_date,
-					appointment_type,
-					provider_name,
-					appointmentStatus,
-					reason,
-					duration_minutes ?? null,
-					appointmentId
+						appointment_date,
+						officialAppointmentType,
+						officialProviderName,
+						appointmentStatus,
+						reason,
+						duration_minutes ?? null,
+						appointmentId
 				]
 			);
 
