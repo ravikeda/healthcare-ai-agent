@@ -360,7 +360,7 @@ function showAssistantScreen() {
 						<div class="form-field">
 								<label for="newAppointmentProvider">Provider *</label>
 								<select id="newAppointmentProvider"
-										name="provider_name" required>
+										name="provider_id" required>
 										<option value="">Select provider</option>
 								</select>
 						</div>
@@ -1122,7 +1122,7 @@ async function loadAppointmentProviders() {
 
     data.providers.forEach((item) => {
         const option = document.createElement('option');
-        option.value = item.provider_name;
+        option.value = String(item.provider_id);
         option.textContent = item.provider_name;
         select.appendChild(option);
     });
@@ -1543,8 +1543,9 @@ async function submitNewAppointment(event) {
     const appointmentType =
         document.getElementById('newAppointmentType').value.trim();
 
-    const providerName =
-        document.getElementById('newAppointmentProvider').value.trim();
+    const providerId = Number(
+        document.getElementById('newAppointmentProvider').value
+    );
 
     const durationValue =
         document.getElementById('newAppointmentDuration').value.trim();
@@ -1568,8 +1569,8 @@ async function submitNewAppointment(event) {
         return;
     }
 
-    if (!providerName) {
-        status.textContent = 'Please select a provider.';
+    if (!Number.isSafeInteger(providerId) || providerId <= 0) {
+        status.textContent = 'Please select a valid provider.';
         return;
     }
 
@@ -1577,7 +1578,7 @@ async function submitNewAppointment(event) {
         patient_id: patientId,
         appointment_date: appointmentDate,
         appointment_type: appointmentType,
-        provider_name: providerName,
+        provider_id: providerId,
         reason: reason
     };
 

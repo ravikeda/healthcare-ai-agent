@@ -349,7 +349,7 @@ async function createAppointmentRecord({
     patient_id,
     appointment_date,
     appointment_type,
-    provider_name,
+    provider_id,
     status = 'SCHEDULED',
     reason,
     duration_minutes
@@ -380,6 +380,31 @@ async function createAppointmentRecord({
         };
     }
 
+    // Validate provider ID
+    if (
+        provider_id === undefined ||
+        provider_id === null ||
+        provider_id === ''
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'provider_id is required' }
+        };
+    }
+
+    const providerId = Number(provider_id);
+
+    if (
+        !Number.isSafeInteger(providerId) ||
+        providerId <= 0 ||
+        providerId > 2147483647
+    ) {
+        return {
+            statusCode: 400,
+            body: { error: 'Invalid provider ID' }
+        };
+    }
+
     // Validate appointment date
     const dateError = validateAppointmentDate(appointment_date);
 
@@ -403,21 +428,7 @@ async function createAppointmentRecord({
         };
     }
 
-    // Validate text fields
-    const textError = validateAppointmentTextFields({
-        appointment_type,
-        provider_name,
-        reason
-    });
-
-    if (textError) {
-        return {
-            statusCode: 400,
-            body: { error: textError }
-        };
-    }
-
-    // Require an appointment type and provider
+    // Require an appointment type
     if (
         typeof appointment_type !== 'string' ||
         !appointment_type.trim()
@@ -425,16 +436,6 @@ async function createAppointmentRecord({
         return {
             statusCode: 400,
             body: { error: 'Appointment type is required' }
-        };
-    }
-
-    if (
-        typeof provider_name !== 'string' ||
-        !provider_name.trim()
-    ) {
-        return {
-            statusCode: 400,
-            body: { error: 'An active provider is required' }
         };
     }
 
@@ -460,14 +461,13 @@ async function createAppointmentRecord({
             };
         }
 
-        // Verify provider against active master records
+        // Verify provider by its stable master-data ID
         const providerResult = await pool.query(
-            `SELECT provider_name
+            `SELECT provider_id, provider_name
              FROM provider_master
-             WHERE LOWER(TRIM(provider_name)) =
-                   LOWER(TRIM($1))
+             WHERE provider_id = $1
              AND is_active = TRUE`,
-            [provider_name]
+            [providerId]
         );
 
         if (providerResult.rows.length === 0) {
@@ -479,12 +479,29 @@ async function createAppointmentRecord({
             };
         }
 
-        // Use official master-data names
+        // Use official master-data values
         const officialAppointmentType =
             typeResult.rows[0].appointment_type_name;
 
+        const officialProviderId =
+            providerResult.rows[0].provider_id;
+
         const officialProviderName =
             providerResult.rows[0].provider_name;
+
+        // Validate text using the official provider name
+        const textError = validateAppointmentTextFields({
+            appointment_type: officialAppointmentType,
+            provider_name: officialProviderName,
+            reason
+        });
+
+        if (textError) {
+            return {
+                statusCode: 400,
+                body: { error: textError }
+            };
+        }
 
         // Use master-data default duration unless overridden
         const appointmentDuration =
@@ -514,6 +531,7 @@ async function createAppointmentRecord({
                     appointment_date,
                     appointment_type,
                     duration_minutes,
+                    provider_id,
                     provider_name,
                     status,
                     reason
@@ -525,7 +543,8 @@ async function createAppointmentRecord({
                     $4,
                     $5,
                     $6,
-                    $7
+                    $7,
+                    $8
              FROM patients
              WHERE patient_id = $1
              AND is_active = TRUE
@@ -535,6 +554,7 @@ async function createAppointmentRecord({
                 appointment_date,
                 officialAppointmentType,
                 appointmentDuration,
+                officialProviderId,
                 officialProviderName,
                 statusResult.value,
                 reason
@@ -578,9 +598,6 @@ async function createAppointmentRecord({
     }
 }
 
-
-
-// ==========================================
 // SHARED APPOINTMENT RESCHEDULING
 // ==========================================
 
@@ -637,16 +654,6 @@ async function rescheduleAppointmentRecord({
                  FROM patients p
                  WHERE p.patient_id = a.patient_id
                  AND p.is_active = TRUE
-             )
-             AND NOT EXISTS (
-                 SELECT 1
-                 FROM appointments existing
-                 WHERE existing.patient_id = a.patient_id
-                 AND LOWER(TRIM(existing.provider_name)) =
-                     LOWER(TRIM(a.provider_name))
-                 AND existing.appointment_date = $1::timestamp
-                 AND existing.status <> 'CANCELLED'
-                 AND existing.appointment_id <> a.appointment_id
              )
              RETURNING *`,
             [
@@ -1706,6 +1713,19 @@ const AI_AGENT_TOOL_DECLARATIONS = [
             },
             required: ['appointment_id']
         }
+    },
+    {
+        name: 'list_providers',
+        description: 'List active healthcare providers and their specialties. Admin users may optionally include inactive providers.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                include_inactive: {
+                    type: 'boolean',
+                    description: 'Admin only: include inactive providers when true.'
+                }
+            }
+        }
     }	
 	
 	
@@ -1958,6 +1978,43 @@ const AI_AGENT_TOOL_HANDLERS = {
     },
 
 
+    // Tool: List providers (READ ONLY)
+    async list_providers(args, user) {
+
+        if (!user || !['admin', 'doctor', 'nurse'].includes(user.role)) {
+            throw new Error('Access denied. Authorized healthcare role required.');
+        }
+
+        if (
+            args.include_inactive !== undefined &&
+            typeof args.include_inactive !== 'boolean'
+        ) {
+            throw new Error('include_inactive must be true or false.');
+        }
+
+        const includeInactive =
+            user.role === 'admin' && args.include_inactive === true;
+
+        const result = await pool.query(
+            `SELECT
+                provider_id,
+                provider_name,
+                specialty,
+                email,
+                phone,
+                is_active
+             FROM provider_master
+             WHERE ($1::boolean = TRUE OR is_active = TRUE)
+             ORDER BY provider_name ASC`,
+            [includeInactive]
+        );
+
+        return {
+            count: result.rows.length,
+            providers: result.rows
+        };
+    },
+
     // Tool 4: Get appointment by ID
 	async get_appointment_by_id(args, user) {
 
@@ -2126,9 +2183,9 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
         config: {
             systemInstruction:
                 'You are a healthcare application assistant. ' +
-                'Use the available functions when patient or appointment ' +
-                'database information is requested. Never invent patient ' +
-                'or appointment information. Do not provide medical diagnoses ' +
+                'Use the available functions when patient, appointment, or provider ' +
+                'database information is requested. Never invent patient, appointment, ' +
+                'or provider information. Do not provide medical diagnoses ' +
                 'or treatment instructions. Request only the minimum information ' +
                 'needed to perform a lookup.',
 
@@ -2154,6 +2211,25 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
 
     // Format the result locally. No second Gemini call.
     switch (functionCall.name) {
+
+        case 'list_providers': {
+
+            if (toolResult.count === 0) {
+                return 'No providers were found.';
+            }
+
+            return (
+                `Found ${toolResult.count} provider(s):\n\n` +
+                toolResult.providers.map(provider =>
+                    `Provider ID: ${provider.provider_id}\n` +
+                    `Name: ${provider.provider_name}\n` +
+                    `Specialty: ${provider.specialty || 'Not specified'}\n` +
+                    `Email: ${provider.email || 'Not available'}\n` +
+                    `Phone: ${provider.phone || 'Not available'}\n` +
+                    `Status: ${provider.is_active ? 'Active' : 'Inactive'}`
+                ).join('\n\n')
+            );
+        }
 
         case 'search_inactive_patient_by_name': {
 
@@ -3175,6 +3251,7 @@ app.post(
 					`SELECT
 						a.appointment_id,
 						a.patient_id,
+                                            a.provider_id,
 						p.first_name,
 						p.last_name,
 						a.provider_name,
@@ -3215,6 +3292,7 @@ app.post(
 				pendingAppointmentReschedulings.set(req.user.user_id, {
 					appointment_id: appointment.appointment_id,
 					patient_id: appointment.patient_id,
+					provider_id: appointment.provider_id,
 					patient_name: `${appointment.first_name} ${appointment.last_name}`,
 					provider_name: appointment.provider_name,
 					appointment_type: appointment.appointment_type,
@@ -3342,14 +3420,14 @@ app.post(
 						`SELECT appointment_id
 						 FROM appointments
 						 WHERE patient_id = $1
-						 AND LOWER(TRIM(provider_name)) = LOWER(TRIM($2))
+						 AND provider_id = $2
 						 AND appointment_date = $3::timestamp
 						 AND status <> 'CANCELLED'
 						 AND appointment_id <> $4
 						 LIMIT 1`,
 						[
 							pendingRescheduling.patient_id,
-							pendingRescheduling.provider_name,
+							pendingRescheduling.provider_id,
 							pendingRescheduling.new_appointment_date,
 							pendingRescheduling.appointment_id
 						]
@@ -3507,14 +3585,14 @@ app.post(
 					`SELECT appointment_id
 					 FROM appointments
 					 WHERE patient_id = $1
-					 AND LOWER(TRIM(provider_name)) = LOWER(TRIM($2))
+					 AND provider_id = $2
 					 AND appointment_date = $3::timestamp
 					 AND status <> 'CANCELLED'
 					 AND appointment_id <> $4
 					 LIMIT 1`,
 					[
 						pendingRescheduling.patient_id,
-						pendingRescheduling.provider_name,
+						pendingRescheduling.provider_id,
 						proposedAppointmentDate,
 						pendingRescheduling.appointment_id
 					]
@@ -3629,7 +3707,8 @@ app.post(
 						patient_id: patient.patient_id,
 						patient_name: `${patient.first_name} ${patient.last_name}`,
 						appointment_type: null,
-						provider_name: null,
+						provider_id: null,
+                                                provider_name: null,
 						appointment_date: null,
 						reason: null,
 						last_activity_at: Date.now()
@@ -3702,9 +3781,28 @@ app.post(
 
 					pendingAppointment.appointment_type = appointmentType;
 
-					return res.json({
-							reply: 'Which provider should this appointment be with? Please provide the provider name.'
-					});
+                                        const providersResult = await pool.query(
+                                                "SELECT provider_id, provider_name, specialty " +
+                                                "FROM provider_master " +
+                                                "WHERE is_active = TRUE " +
+                                                "ORDER BY provider_name ASC"
+                                        );
+
+                                        if (providersResult.rows.length === 0) {
+                                                pendingAppointmentConfirmations.delete(req.user.user_id);
+                                                return res.json({
+                                                        reply: 'There are currently no active providers available for scheduling. Please contact the administrator.'
+                                                });
+                                        }
+
+                                        const providerOptions = providersResult.rows.map(provider =>
+                                                'ID: ' + provider.provider_id + ' - ' + provider.provider_name +
+                                                (provider.specialty ? ' (' + provider.specialty + ')' : '')
+                                        ).join('\n');
+
+                                        return res.json({
+                                                reply: 'Please select a provider by entering its numeric Provider ID:\n\n' + providerOptions
+                                        });
 			}
 
 
@@ -3713,41 +3811,78 @@ app.post(
 
 			// ==========================================
 			// AI APPOINTMENT CREATION - PROVIDER
-			// ==========================================
 
-			const pendingProviderAppointment =
-					pendingAppointmentConfirmations.get(req.user.user_id);
+                        const pendingProviderAppointment =
+                                        pendingAppointmentConfirmations.get(req.user.user_id);
 
-			if (
-					pendingProviderAppointment &&
-					pendingProviderAppointment.appointment_type !== null &&
-					pendingProviderAppointment.provider_name === null
-			) {
+                        if (
+                                        pendingProviderAppointment &&
+                                        pendingProviderAppointment.appointment_type !== null &&
+                                        pendingProviderAppointment.provider_id === null
+                        ) {
+                                        const providersResult = await pool.query(
+                                                `SELECT provider_id, provider_name, specialty
+                                                 FROM provider_master
+                                                 WHERE is_active = TRUE
+                                                 ORDER BY provider_name ASC`
+                                        );
 
-					const providerName = message.trim();
+                                        if (providersResult.rows.length === 0) {
+                                                pendingAppointmentConfirmations.delete(req.user.user_id);
+                                                return res.json({
+                                                        reply: 'There are currently no active providers available for scheduling. Please contact the administrator.'
+                                                });
+                                        }
 
-					if (
-							providerName.length > 150 ||
-							!/^[A-Za-z][A-Za-z\s.'-]*$/.test(providerName)
-					) {
-							return res.json({
-									reply: 'Please provide a valid provider name.'
-							});
-					}
+                                        const providerOptions = providersResult.rows.map(provider =>
+                                                `ID: ${provider.provider_id} — ${provider.provider_name}${provider.specialty ? ` (${provider.specialty})` : ''}`
+                                        ).join('\n');
 
-					pendingProviderAppointment.provider_name = providerName;
+                                        const selectedProviderIdText = message.trim();
 
-					return res.json({
-							reply: 'What date and time would you like for the appointment? Please use YYYY-MM-DD HH:MM format.'
-					});
-			}
+                                        if (!/^\d+$/.test(selectedProviderIdText)) {
+                                                return res.json({
+                                                        reply: 'Please enter the numeric Provider ID from this active provider list:\n\n' + providerOptions
+                                                });
+                                        }
 
+                                        const selectedProviderId = Number(selectedProviderIdText);
 
+                                        if (
+                                                !Number.isSafeInteger(selectedProviderId) ||
+                                                selectedProviderId <= 0 ||
+                                                selectedProviderId > 2147483647
+                                        ) {
+                                                return res.json({
+                                                        reply: 'That Provider ID is invalid. Please enter an ID from this list:\n\n' + providerOptions
+                                                });
+                                        }
 
+                                        const selectedProvider = await pool.query(
+                                                `SELECT provider_id, provider_name
+                                                 FROM provider_master
+                                                 WHERE provider_id = $1
+                                                 AND is_active = TRUE`,
+                                                [selectedProviderId]
+                                        );
 
+                                        if (selectedProvider.rows.length === 0) {
+                                                return res.json({
+                                                        reply: 'That Provider ID is not active or does not exist. Please select an ID from this list:\n\n' + providerOptions
+                                                });
+                                        }
 
-			// ==========================================
-			// AI APPOINTMENT CREATION - DATE AND TIME
+                                        pendingProviderAppointment.provider_id =
+                                                selectedProvider.rows[0].provider_id;
+                                        pendingProviderAppointment.provider_name =
+                                                selectedProvider.rows[0].provider_name;
+
+                                        return res.json({
+                                                reply: 'What date and time would you like for the appointment? Please use YYYY-MM-DD HH:MM format.'
+                                        });
+                        }
+
+// AI APPOINTMENT CREATION - DATE AND TIME
 			// ==========================================
 
 			const pendingDateAppointment =
@@ -3755,7 +3890,7 @@ app.post(
 
 			if (
 					pendingDateAppointment &&
-					pendingDateAppointment.provider_name !== null &&
+					pendingDateAppointment.provider_id !== null &&
 					pendingDateAppointment.appointment_date === null
 			) {
 
@@ -3940,19 +4075,19 @@ app.post(
 
 							// Check for an existing appointment at the same date/time
 							const duplicateAppointment = await pool.query(
-								`SELECT appointment_id, status
-								 FROM appointments
-								 WHERE patient_id = $1
-								 AND LOWER(TRIM(provider_name)) = LOWER(TRIM($2))
-								 AND appointment_date = $3::timestamp
-								 AND status <> 'CANCELLED'
-								 LIMIT 1`,
-								[
-									draft.patient_id,
-									draft.provider_name,
-									draft.appointment_date
-								]
-							);
+                                                                `SELECT appointment_id, status
+                                                                 FROM appointments
+                                                                 WHERE patient_id = $1
+                                                                 AND provider_id = $2
+                                                                 AND appointment_date = $3::timestamp
+                                                                 AND status <> 'CANCELLED'
+                                                                 LIMIT 1`,
+                                                                [
+                                                                        draft.patient_id,
+                                                                        draft.provider_id,
+                                                                        draft.appointment_date
+                                                                ]
+                                                        );
 
 							if (duplicateAppointment.rows.length > 0) {
 
@@ -3971,13 +4106,13 @@ app.post(
 							// Create appointment using shared helper
 
 							const creationResult = await createAppointmentRecord({
-									patient_id: draft.patient_id,
-									appointment_date: draft.appointment_date,
-									appointment_type: draft.appointment_type,
-									provider_name: draft.provider_name,
-									status: 'SCHEDULED',
-									reason: draft.reason
-							});
+                                                                        patient_id: draft.patient_id,
+                                                                        appointment_date: draft.appointment_date,
+                                                                        appointment_type: draft.appointment_type,
+                                                                        provider_id: draft.provider_id,
+                                                                        status: 'SCHEDULED',
+                                                                        reason: draft.reason
+                                                        });
 
 							//req.aiAuditOutcome = 'FAILED';
 
@@ -7221,6 +7356,7 @@ app.get(
 				a.appointment_type,
 				a.duration_minutes,
 				a.appointment_end,
+				a.provider_id,
 				a.provider_name,
 				a.status,
 				a.reason
@@ -7413,6 +7549,7 @@ app.get(
                     a.appointment_type,
                     a.duration_minutes,
                     a.appointment_end,
+                    a.provider_id,
                     a.provider_name,
                     a.status,
                     a.reason
@@ -7618,6 +7755,16 @@ app.patch(
     authorizeRoles('admin', 'doctor', 'nurse'),
     async (req, res) => {
 
+        const appointmentId = Number(req.params.id);
+
+        if (
+            !Number.isSafeInteger(appointmentId) ||
+            appointmentId <= 0 ||
+            appointmentId > 2147483647
+        ) {
+            return res.status(400).json({ error: 'Invalid appointment ID' });
+        }
+
 
         const { appointment_date } = req.body;
 
@@ -7643,7 +7790,7 @@ app.patch(
                 ON a.patient_id = p.patient_id
              WHERE a.appointment_id = $1
                AND p.is_active = TRUE`,
-            [req.params.id]
+            [appointmentId]
         );
 
         if (appointmentAccessResult.rows.length === 0) {
@@ -7666,7 +7813,7 @@ app.patch(
 
         // Use shared appointment rescheduling helper
         const result = await rescheduleAppointmentRecord({
-            appointment_id: req.params.id,
+            appointment_id: appointmentId,
             appointment_date
         });
 
@@ -7759,7 +7906,7 @@ app.patch(
 //{
 //    "appointment_date": "2026-12-17T12:00:00",
 //    "appointment_type": "Consultation",
-//    "provider_name": "Dr. John Smith",
+//    "provider_id": 1,
 //    "status": "SCHEDULED",
 //    "reason": "PUT duration preservation test"
 //}
@@ -7772,7 +7919,7 @@ app.put(
 
         const appointmentId = Number(req.params.id);
 
-		if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+		if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0 || appointmentId > 2147483647) {
             return res.status(400).json({
                 error: 'Invalid appointment ID'
             });
@@ -7814,7 +7961,7 @@ app.put(
             const {
                 appointment_date,
                 appointment_type,
-                provider_name,
+                provider_id,
                 status,
                 reason,
                 duration_minutes
@@ -7864,19 +8011,6 @@ app.put(
 				});
 			}
 
-            // Validate text fields
-            const textError = validateAppointmentTextFields({
-                appointment_type,
-                provider_name,
-                reason
-            });
-
-            if (textError) {
-                return res.status(400).json({
-                    error: textError
-                });
-            }
-
             // Require appointment type and provider
             if (
                 typeof appointment_type !== 'string' ||
@@ -7888,11 +8022,12 @@ app.put(
             }
 
             if (
-                typeof provider_name !== 'string' ||
-                !provider_name.trim()
+                !Number.isSafeInteger(provider_id) ||
+                provider_id <= 0 ||
+                provider_id > 2147483647
             ) {
                 return res.status(400).json({
-                    error: 'Provider is required'
+                    error: 'A valid provider ID is required'
                 });
             }
 
@@ -7912,14 +8047,13 @@ app.put(
                 });
             }
 
-            // Validate active provider
+            // Validate active provider by provider ID
             const providerMasterResult = await pool.query(
-                `SELECT provider_name
+                `SELECT provider_id, provider_name
                  FROM provider_master
-                 WHERE LOWER(TRIM(provider_name)) =
-                       LOWER(TRIM($1))
+                 WHERE provider_id = $1
                    AND is_active = TRUE`,
-                [provider_name]
+                [provider_id]
             );
 
             if (providerMasterResult.rows.length === 0) {
@@ -7932,27 +8066,43 @@ app.put(
             const officialAppointmentType =
                 typeMasterResult.rows[0].appointment_type_name;
 
+            const officialProviderId =
+                providerMasterResult.rows[0].provider_id;
+
             const officialProviderName =
                 providerMasterResult.rows[0].provider_name;
+
+            const textError = validateAppointmentTextFields({
+                appointment_type,
+                provider_name: officialProviderName,
+                reason
+            });
+
+            if (textError) {
+                return res.status(400).json({
+                    error: textError
+                });
+            }
 
 
 			const result = await pool.query(
 				`UPDATE appointments
 				 SET appointment_date = $1,
-					 appointment_type = $2,
-					 provider_name = $3,
-					 status = $4,
-					 reason = $5,
-					 duration_minutes = COALESCE($6, duration_minutes)
-				 WHERE appointment_id = $7
+                                     appointment_type = $2,
+                                     provider_id = $3,
+                                     provider_name = $4,
+                                     status = $5,
+                                     reason = $6,
+                                     duration_minutes = COALESCE($7, duration_minutes)
+                             WHERE appointment_id = $8
 					AND (
 						(status = 'SCHEDULED'
-						 AND $4 IN ('SCHEDULED', 'CONFIRMED', 'COMPLETED', 'NO_SHOW'))
+						 AND $5 IN ('SCHEDULED', 'CONFIRMED', 'COMPLETED', 'NO_SHOW'))
 
 						OR
 
 						(status = 'CONFIRMED'
-						 AND $4 IN ('CONFIRMED', 'COMPLETED', 'NO_SHOW'))
+						 AND $5 IN ('CONFIRMED', 'COMPLETED', 'NO_SHOW'))
 					)
 					AND EXISTS (
 						SELECT 1
@@ -7962,13 +8112,14 @@ app.put(
 					)
 				 RETURNING *`,
 				[
-						appointment_date,
-						officialAppointmentType,
-						officialProviderName,
-						appointmentStatus,
-						reason,
-						duration_minutes ?? null,
-						appointmentId
+                                            appointment_date,
+                                            officialAppointmentType,
+                                            officialProviderId,
+                                            officialProviderName,
+                                            appointmentStatus,
+                                            reason,
+                                            duration_minutes ?? null,
+                                            appointmentId
 				]
 			);
 
@@ -8042,6 +8193,16 @@ app.patch(
     authorizeRoles('admin', 'doctor', 'nurse'),
     async (req, res) => {
 
+        const appointmentId = Number(req.params.id);
+
+        if (
+            !Number.isSafeInteger(appointmentId) ||
+            appointmentId <= 0 ||
+            appointmentId > 2147483647
+        ) {
+            return res.status(400).json({ error: 'Invalid appointment ID' });
+        }
+
         // Verify that the appointment exists and its patient is active
         const appointmentAccessResult = await pool.query(
             `SELECT a.patient_id
@@ -8050,7 +8211,7 @@ app.patch(
                 ON a.patient_id = p.patient_id
              WHERE a.appointment_id = $1
                AND p.is_active = TRUE`,
-            [req.params.id]
+            [appointmentId]
         );
 
         if (appointmentAccessResult.rows.length === 0) {
@@ -8072,7 +8233,7 @@ app.patch(
         }
 
         const result = await cancelAppointmentRecord({
-            appointment_id: req.params.id
+            appointment_id: appointmentId
         });
 
         return res.status(result.statusCode).json(result.body);
