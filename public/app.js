@@ -14,6 +14,10 @@ let isLoadingAppointments = false;
 let appointments = [];
 let patients = [];
 let selectedPatientId = null;
+let inactivePatients = [];
+let selectedInactivePatientId = null;
+let inactivePatientsLoaded = false;
+let inactivePatientHistoryRequest = 0;
 let selectedAppointmentId = null;
 
 let masterProviders = [];
@@ -126,6 +130,12 @@ function showAssistantScreen() {
             ${currentUser.role === 'admin' ? `
                 <button type="button" id="masterDataTab" class="nav-tab">
                     Master Data
+                </button>
+            ` : ''}
+
+            ${currentUser.role === 'admin' ? `
+                <button type="button" id="inactivePatientsTab" class="nav-tab">
+                    Inactive Patients
                 </button>
             ` : ''}
         </nav>
@@ -300,6 +310,79 @@ function showAssistantScreen() {
             </div>
 
             <p id="patientResultsCount" class="patient-results-count"></p>
+        </section>
+
+        <section id="inactivePatientsView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Inactive Patients</h2>
+                    <p>Read-only access to deactivated patient records and appointment history.</p>
+                </div>
+                <div class="patients-toolbar-actions">
+                    <button type="button" id="refreshInactivePatientsButton"
+                        class="secondary-button">
+                        Refresh
+                    </button>
+                </div>
+            </div>
+
+            <div class="patient-search">
+                <label for="inactivePatientSearch">Search inactive patients</label>
+                <input type="search" id="inactivePatientSearch"
+                    placeholder="Search by name or patient ID...">
+            </div>
+
+            <p id="inactivePatientsStatus" class="patients-status"
+                role="status">Select Inactive Patients to load records.</p>
+
+            <div class="patients-table-wrapper">
+                <table class="patients-table">
+                    <thead>
+                        <tr>
+                            <th>Patient ID</th>
+                            <th>First Name</th>
+                            <th>Last Name</th>
+                            <th>Date of Birth</th>
+                            <th>Email</th>
+                            <th>Phone</th>
+                        </tr>
+                    </thead>
+                    <tbody id="inactivePatientsTableBody">
+                        <tr><td colspan="6">No records loaded.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <section id="inactivePatientDetails" hidden>
+                <h3>Archived Patient Record</h3>
+                <p id="inactivePatientIdentity"></p>
+                <p id="inactivePatientContact"></p>
+                <p><strong>Record status:</strong> Inactive Patient</p>
+
+                <h3>Historical Appointments</h3>
+                <p id="inactivePatientHistoryStatus" class="patients-status"
+                    role="status"></p>
+
+                <div class="patients-table-wrapper">
+                    <table class="patients-table">
+                        <thead>
+                            <tr>
+                                <th>Appointment ID</th>
+                                <th>Date</th>
+                                <th>Type</th>
+                                <th>Provider</th>
+                                <th>Status</th>
+                                <th>Duration</th>
+                                <th>Patient Status</th>
+                                <th>Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody id="inactivePatientAppointmentsBody">
+                            <tr><td colspan="8">Select a patient to view history.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
         </section>
 
         <section id="appointmentsView" class="app-view" hidden>
@@ -605,6 +688,21 @@ function showAssistantScreen() {
     document.getElementById('appointmentsTab')
         .addEventListener('click', () => switchView('appointments'));
 
+    const inactivePatientsTab =
+        document.getElementById('inactivePatientsTab');
+
+    if (inactivePatientsTab && currentUser?.role === 'admin') {
+        inactivePatientsTab.addEventListener('click', () => {
+            switchView('inactivePatients');
+        });
+
+        document.getElementById('refreshInactivePatientsButton')
+            .addEventListener('click', () => loadInactivePatients(true));
+
+        document.getElementById('inactivePatientSearch')
+            .addEventListener('input', renderInactivePatients);
+    }
+
     const masterDataTab = document.getElementById('masterDataTab');
 
     if (masterDataTab && currentUser?.role === 'admin') {
@@ -762,6 +860,8 @@ function switchView(view) {
     const assistantView = document.getElementById('assistantView');
     const patientsView = document.getElementById('patientsView');
     const appointmentsView = document.getElementById('appointmentsView');
+    const inactivePatientsView =
+        document.getElementById('inactivePatientsView');
     const masterDataView = document.getElementById('masterDataView');
     const patientDetailsView = document.getElementById('patientDetailsView');
     const appointmentDetailsView = document.getElementById('appointmentDetailsView');
@@ -769,11 +869,16 @@ function switchView(view) {
     const assistantTab = document.getElementById('assistantTab');
     const patientsTab = document.getElementById('patientsTab');
     const appointmentsTab = document.getElementById('appointmentsTab');
+    const inactivePatientsNavTab =
+        document.getElementById('inactivePatientsTab');
     const masterDataTab = document.getElementById('masterDataTab');
 
     assistantView.hidden = view !== 'assistant';
     patientsView.hidden = view !== 'patients';
     appointmentsView.hidden = view !== 'appointments';
+    if (inactivePatientsView) {
+        inactivePatientsView.hidden = view !== 'inactivePatients';
+    }
     masterDataView.hidden = view !== 'masterData';
     patientDetailsView.hidden = view !== 'details';
     appointmentDetailsView.hidden = view !== 'appointmentDetails';
@@ -790,6 +895,13 @@ function switchView(view) {
         view === 'appointments' || view === 'appointmentDetails'
     );
 
+    if (inactivePatientsNavTab) {
+        inactivePatientsNavTab.classList.toggle(
+            'active',
+            view === 'inactivePatients'
+        );
+    }
+
     if (masterDataTab) {
         masterDataTab.classList.toggle('active', view === 'masterData');
     }
@@ -804,6 +916,12 @@ function switchView(view) {
 
     if (view === 'masterData' && currentUser?.role === 'admin') {
         loadMasterData();
+    }
+
+    if (view === 'inactivePatients' && currentUser?.role === 'admin') {
+        if (!inactivePatientsLoaded) {
+            loadInactivePatients();
+        }
     }
 }
 
@@ -889,6 +1007,258 @@ async function submitNewPatient(event) {
         saveButton.disabled = false;
     }
 }
+
+// Format SQL DATE values without timezone conversion.
+function formatDateOnly(value) {
+    if (!value) return '';
+
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+    if (!match) return String(value);
+
+    return `${match[2]}/${match[3]}/${match[1]}`;
+}
+
+// Load the admin-only inactive patient archive.
+async function loadInactivePatients(force = false) {
+    if (currentUser?.role !== 'admin') {
+        return;
+    }
+
+    const status = document.getElementById('inactivePatientsStatus');
+    const body = document.getElementById('inactivePatientsTableBody');
+
+    if (!status || !body) return;
+
+    if (inactivePatientsLoaded && !force) {
+        renderInactivePatients();
+        return;
+    }
+
+    status.textContent = 'Loading inactive patients...';
+
+    try {
+        const response = await fetch('/api/admin/inactive-patients', {
+            headers: {
+                Authorization: `Bearer ${authToken}`
+            }
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Unable to load inactive patients');
+        }
+
+        inactivePatients = Array.isArray(data.patients) ? data.patients : [];
+        inactivePatientsLoaded = true;
+
+        if (
+            selectedInactivePatientId !== null &&
+            !inactivePatients.some(
+                p => Number(p.patient_id) === Number(selectedInactivePatientId)
+            )
+        ) {
+            selectedInactivePatientId = null;
+            document.getElementById('inactivePatientDetails').hidden = true;
+        }
+
+        renderInactivePatients();
+
+        status.textContent = inactivePatients.length
+            ? `Loaded ${inactivePatients.length} inactive patient record(s).`
+            : 'No inactive patients found.';
+    } catch (error) {
+        console.error('Inactive patient loading error:', error);
+        status.textContent = error.message || 'Unable to load inactive patients.';
+        body.innerHTML =
+            '<tr><td colspan="6">Unable to load inactive patient records.</td></tr>';
+    }
+}
+
+// Render the archive list using the current search text.
+function renderInactivePatients() {
+    const body = document.getElementById('inactivePatientsTableBody');
+    const searchInput = document.getElementById('inactivePatientSearch');
+
+    if (!body || !searchInput) return;
+
+    const term = searchInput.value.trim().toLowerCase();
+
+    const filtered = inactivePatients.filter(patient => {
+        const values = [
+            patient.patient_id,
+            patient.first_name,
+            patient.last_name,
+            patient.email,
+            patient.phone
+        ];
+
+        return values.some(value =>
+            String(value ?? '').toLowerCase().includes(term)
+        );
+    });
+
+    body.replaceChildren();
+
+    if (filtered.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 6;
+        cell.textContent = 'No matching inactive patients found.';
+        row.appendChild(cell);
+        body.appendChild(row);
+        return;
+    }
+
+    filtered.forEach(patient => {
+        const row = document.createElement('tr');
+        row.classList.add('patient-clickable-row');
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
+        row.setAttribute(
+            'aria-label',
+            `View archived details for ${patient.first_name} ${patient.last_name}`
+        );
+
+        const openHistory = () => {
+            selectedInactivePatientId = patient.patient_id;
+            loadInactivePatientHistory(patient.patient_id);
+        };
+
+        row.addEventListener('click', openHistory);
+
+        row.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                openHistory();
+            }
+        });
+
+        const values = [
+            patient.patient_id,
+            patient.first_name,
+            patient.last_name,
+            patient.date_of_birth
+                ? formatDateOnly(patient.date_of_birth)
+                : '',
+            patient.email,
+            patient.phone
+        ];
+
+        values.forEach(value => {
+            const cell = document.createElement('td');
+            cell.textContent = value == null ? '' : String(value);
+            row.appendChild(cell);
+        });
+
+        body.appendChild(row);
+    });
+}
+
+// Load historical appointments for one inactive patient.
+async function loadInactivePatientHistory(patientId) {
+    const requestId = ++inactivePatientHistoryRequest;
+
+    const details = document.getElementById('inactivePatientDetails');
+    const identity = document.getElementById('inactivePatientIdentity');
+    const contact = document.getElementById('inactivePatientContact');
+    const status = document.getElementById('inactivePatientHistoryStatus');
+    const body = document.getElementById('inactivePatientAppointmentsBody');
+
+    details.hidden = false;
+    identity.textContent = 'Loading patient record...';
+    contact.textContent = '';
+    status.textContent = 'Loading historical appointments...';
+    body.replaceChildren();
+
+    try {
+        const response = await fetch(
+            `/api/admin/inactive-patients/${encodeURIComponent(patientId)}/appointments`,
+            {
+                headers: {
+                    Authorization: `Bearer ${authToken}`
+                }
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Unable to load patient history');
+        }
+
+        if (
+            requestId !== inactivePatientHistoryRequest ||
+            Number(selectedInactivePatientId) !== Number(patientId)
+        ) {
+            return;
+        }
+
+        const patient = data.patient;
+
+        identity.textContent =
+            `Patient ID: ${patient.patient_id} | ${patient.first_name || ''} ${patient.last_name || ''}`.trim();
+
+        contact.textContent = [
+            patient.date_of_birth
+                ? `Date of birth: ${formatDateOnly(patient.date_of_birth)}`
+                : '',
+            patient.gender ? `Gender: ${patient.gender}` : '',
+            patient.email ? `Email: ${patient.email}` : '',
+            patient.phone ? `Phone: ${patient.phone}` : ''
+        ].filter(Boolean).join(' | ');
+
+        const appointments = Array.isArray(data.appointments)
+            ? data.appointments : [];
+
+        if (appointments.length === 0) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 8;
+            cell.textContent = 'No historical appointments found.';
+            row.appendChild(cell);
+            body.appendChild(row);
+        } else {
+            appointments.forEach(appointment => {
+                const row = document.createElement('tr');
+
+                const values = [
+                    appointment.appointment_id,
+                    appointment.appointment_date
+                        ? new Date(appointment.appointment_date).toLocaleString()
+                        : '',
+                    appointment.appointment_type,
+                    appointment.provider_name,
+                    appointment.status,
+                    appointment.duration_minutes == null
+                        ? ''
+                        : `${appointment.duration_minutes} minutes`,
+                    'Inactive Patient',
+                    appointment.reason
+                ];
+
+                values.forEach(value => {
+                    const cell = document.createElement('td');
+                    cell.textContent = value == null ? '' : String(value);
+                    row.appendChild(cell);
+                });
+
+                body.appendChild(row);
+            });
+        }
+
+        status.textContent =
+            `Showing ${appointments.length} historical appointment(s). This record is read-only.`;
+    } catch (error) {
+        if (requestId !== inactivePatientHistoryRequest) return;
+
+        console.error('Inactive patient history error:', error);
+        identity.textContent = 'Unable to load patient record.';
+        status.textContent =
+            error.message || 'Unable to load historical appointments.';
+    }
+}
+
 
 // Load patients using the existing authenticated API.
 async function loadPatients() {
@@ -2207,6 +2577,10 @@ function signOut() {
     conversationId = null;
     patients = [];
     appointments = [];
+    inactivePatients = [];
+    selectedInactivePatientId = null;
+    inactivePatientsLoaded = false;
+    inactivePatientHistoryRequest++;
     isSending = false;
     isLoadingPatients = false;
 

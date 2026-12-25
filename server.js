@@ -7167,6 +7167,114 @@ app.delete(
 
 
 // ======================================
+// Admin - Inactive Patient Archive
+// ======================================
+
+app.get(
+    '/api/admin/inactive-patients',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const result = await pool.query(
+                `SELECT
+                    patient_id,
+                    first_name,
+                    last_name,
+                    date_of_birth,
+                    gender,
+                    email,
+                    phone
+                 FROM patients
+                 WHERE is_active = FALSE
+                 ORDER BY last_name ASC, first_name ASC, patient_id ASC`
+            );
+
+            res.json({
+                success: true,
+                patients: result.rows
+            });
+        } catch (error) {
+            console.error('Inactive patient list error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to load inactive patients'
+            });
+        }
+    }
+);
+
+app.get(
+    '/api/admin/inactive-patients/:id/appointments',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const patientId = Number(req.params.id);
+
+            if (!Number.isSafeInteger(patientId) || patientId < 1) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Valid patient ID is required'
+                });
+            }
+
+            const patientResult = await pool.query(
+                `SELECT
+                    patient_id,
+                    first_name,
+                    last_name,
+                    date_of_birth,
+                    gender,
+                    email,
+                    phone
+                 FROM patients
+                 WHERE patient_id = $1
+                   AND is_active = FALSE`,
+                [patientId]
+            );
+
+            if (patientResult.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Inactive patient not found'
+                });
+            }
+
+            const appointmentsResult = await pool.query(
+                `SELECT
+                    a.appointment_id,
+                    a.appointment_date,
+                    a.appointment_type,
+                    a.provider_name,
+                    a.status,
+                    a.reason,
+                    a.duration_minutes,
+                    a.appointment_end
+                 FROM appointments a
+                 WHERE a.patient_id = $1
+                 ORDER BY a.appointment_date DESC
+                 LIMIT 100`,
+                [patientId]
+            );
+
+            res.json({
+                success: true,
+                patient: patientResult.rows[0],
+                appointments: appointmentsResult.rows
+            });
+        } catch (error) {
+            console.error('Inactive patient history error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to load inactive patient history'
+            });
+        }
+    }
+);
+
+// ======================================
+
 // Start - Appointments
 // ======================================
 
