@@ -457,11 +457,26 @@ function showAssistantScreen() {
                 <form id="providerMasterForm">
                     <input type="hidden" id="providerMasterId">
 
+
                     <div class="add-patient-grid">
                         <div class="form-field">
-                            <label for="providerMasterName">Provider Name *</label>
-                            <input id="providerMasterName" required maxlength="150">
+                            <label for="providerMasterPrefix">Prefix</label>
+                            <select id="providerMasterPrefix">
+                                <option value="">None</option>
+                                <option value="Dr.">Dr.</option>
+                                <option value="Nurse">Nurse</option>
+                            </select>
                         </div>
+                        <div class="form-field">
+                            <label for="providerMasterFirstName">First Name *</label>
+                            <input id="providerMasterFirstName" required maxlength="75">
+                        </div>
+                        <div class="form-field">
+                            <label for="providerMasterLastName">Last Name</label>
+                            <input id="providerMasterLastName" maxlength="75">
+                        </div>
+
+
                         <div class="form-field">
                             <label for="providerMasterSpecialty">Specialty</label>
                             <input id="providerMasterSpecialty" maxlength="150">
@@ -1024,7 +1039,7 @@ function renderPatients() {
 
             values.forEach((value) => {
                 const cell = document.createElement('td');
-                cell.textContent = value ?? '�';
+                cell.textContent = value ?? '\uFFFD';
                 row.appendChild(cell);
             });
 
@@ -1123,7 +1138,11 @@ async function loadAppointmentProviders() {
     data.providers.forEach((item) => {
         const option = document.createElement('option');
         option.value = String(item.provider_id);
-        option.textContent = item.provider_name;
+        option.textContent = [
+            item.name_prefix,
+            item.first_name,
+            item.last_name
+        ].filter(Boolean).join(' ') || item.provider_name;
         select.appendChild(option);
     });
 }
@@ -1195,7 +1214,11 @@ async function loadMasterData() {
             const row = document.createElement('tr');
 
             row.innerHTML = `
-                <td>${escapeHTML(provider.provider_name || '')}</td>
+                <td>${escapeHTML([
+                    provider.name_prefix,
+                    provider.first_name,
+                    provider.last_name
+                ].filter(Boolean).join(' ') || provider.provider_name || '')}</td>
                 <td>${escapeHTML(provider.specialty || '')}</td>
                 <td>${escapeHTML(provider.npi_number || '')}</td>
                 <td>${provider.is_active ? 'Active' : 'Inactive'}</td>
@@ -1262,7 +1285,9 @@ async function saveProviderMaster(event) {
     const id = document.getElementById('providerMasterId').value;
 
     const payload = {
-        provider_name: document.getElementById('providerMasterName').value.trim(),
+        name_prefix: document.getElementById('providerMasterPrefix').value,
+        first_name: document.getElementById('providerMasterFirstName').value.trim(),
+        last_name: document.getElementById('providerMasterLastName').value.trim(),
         specialty: document.getElementById('providerMasterSpecialty').value.trim(),
         npi_number: document.getElementById('providerMasterNpi').value.trim(),
         email: document.getElementById('providerMasterEmail').value.trim(),
@@ -1315,7 +1340,9 @@ async function handleProviderMasterAction(event) {
         if (!provider) return;
 
         document.getElementById('providerMasterId').value = provider.provider_id;
-        document.getElementById('providerMasterName').value = provider.provider_name || '';
+        document.getElementById('providerMasterPrefix').value = provider.name_prefix || '';
+        document.getElementById('providerMasterFirstName').value = provider.first_name || '';
+        document.getElementById('providerMasterLastName').value = provider.last_name || '';
         document.getElementById('providerMasterSpecialty').value = provider.specialty || '';
         document.getElementById('providerMasterNpi').value = provider.npi_number || '';
         document.getElementById('providerMasterEmail').value = provider.email || '';
@@ -1344,12 +1371,15 @@ async function handleProviderMasterAction(event) {
                         'Content-Type': 'application/json',
                         'Authorization': `Bearer ${authToken}`
                     },
+
                     body: JSON.stringify({
-                        provider_name: provider.provider_name,
-                        specialty: provider.specialty,
-                        npi_number: provider.npi_number,
-                        email: provider.email,
-                        phone: provider.phone,
+                        name_prefix: provider.name_prefix || '',
+                        first_name: provider.first_name || '',
+                        last_name: provider.last_name || '',
+                        specialty: provider.specialty || '',
+                        npi_number: provider.npi_number || '',
+                        email: provider.email || '',
+                        phone: provider.phone || '',
                         is_active: !provider.is_active
                     })
                 }
@@ -1721,7 +1751,7 @@ async function showPatientDetails(patientId) {
 
             const fieldValue = document.createElement('strong');
             fieldValue.className = 'patient-detail-value';
-            fieldValue.textContent = value ?? '�';
+            fieldValue.textContent = value ?? '\uFFFD';
 
             card.appendChild(label);
             card.appendChild(fieldValue);
@@ -1799,7 +1829,7 @@ async function showAppointmentDetails(appointmentId) {
 
         const formatDateTime = (value) => {
             if (!value) {
-                return '—';
+                return '\u2014';
             }
 
             const parsed = new Date(value);
@@ -1815,7 +1845,7 @@ async function showAppointmentDetails(appointmentId) {
         ].filter(Boolean).join(' ') ||
             (appointment.patient_id
                 ? `Patient #${appointment.patient_id}`
-                : '—');
+                : '\u2014');
 
         const fields = [
             ['Appointment ID', appointment.appointment_id],
@@ -1826,7 +1856,7 @@ async function showAppointmentDetails(appointmentId) {
             ['Appointment Type', appointment.appointment_type],
             ['Duration', appointment.duration_minutes != null
                 ? `${appointment.duration_minutes} minutes`
-                : '—'],
+                : '\u2014'],
             ['Provider', appointment.provider_name],
             ['Status', appointment.status],
             ['Reason', appointment.reason]
@@ -1843,7 +1873,7 @@ async function showAppointmentDetails(appointmentId) {
             const fieldValue = document.createElement('strong');
             fieldValue.className = 'patient-detail-value';
             fieldValue.textContent = value == null || value === ''
-                ? '—'
+                ? '\u2014'
                 : String(value);
 
             card.appendChild(label);
@@ -1865,7 +1895,7 @@ async function showAppointmentDetails(appointmentId) {
 // Format database date values without timezone conversion.
 function formatDate(value) {
     if (!value) {
-        return '�';
+        return '\uFFFD';
     }
 
     const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -2158,16 +2188,16 @@ function renderAppointments() {
             ].filter(Boolean).join(' ') ||
                 (appointment.patient_id
                     ? `Patient #${appointment.patient_id}`
-                    : '—');
+                    : '\u2014');
 
             const values = [
                 appointment.appointment_id,
                 patientName,
-                dateTime || '—',
+                dateTime || '\u2014',
                 appointment.appointment_type,
                 appointment.duration_minutes != null
                     ? `${appointment.duration_minutes} min`
-                    : '—',
+                    : '\u2014',
                 appointment.provider_name,
                 appointment.status,
                 appointment.reason
@@ -2176,7 +2206,7 @@ function renderAppointments() {
             values.forEach((value) => {
                 const cell = document.createElement('td');
                 cell.textContent = value == null || value === ''
-                    ? '—'
+                    ? '\u2014'
                     : String(value);
                 row.appendChild(cell);
             });

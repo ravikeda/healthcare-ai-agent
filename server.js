@@ -6213,11 +6213,12 @@ app.get(
                 req.query.include_inactive === 'true';
 
             const result = await pool.query(
-                `SELECT provider_id, provider_name, specialty,
-                        npi_number, email, phone, is_active
-                 FROM provider_master
-                 WHERE ($1::boolean = TRUE OR is_active = TRUE)
-                 ORDER BY provider_name ASC`,
+				`SELECT provider_id, provider_name, name_prefix,
+						first_name, last_name, specialty,
+						npi_number, email, phone, is_active
+				 FROM provider_master
+				 WHERE ($1::boolean = TRUE OR is_active = TRUE)
+				 ORDER BY last_name ASC NULLS LAST, first_name ASC`,
                 [includeInactive]
             );
 
@@ -6286,7 +6287,9 @@ app.post(
     async (req, res) => {
         try {
             const {
-                provider_name,
+                name_prefix,
+                first_name,
+                last_name,
                 specialty,
                 npi_number,
                 email,
@@ -6294,24 +6297,113 @@ app.post(
             } = req.body;
 
             if (
-                typeof provider_name !== 'string' ||
-                !provider_name.trim() ||
-                provider_name.trim().length > 150
+                name_prefix !== undefined &&
+                name_prefix !== null &&
+                typeof name_prefix !== 'string'
             ) {
                 return res.status(400).json({
                     success: false,
-                    message: 'A valid provider name is required (maximum 150 characters)'
+                    message: 'Name prefix must be a string.'
                 });
+            }
+
+            const prefixInput =
+                typeof name_prefix === 'string'
+
+            //const prefixInput =
+            //    typeof name_prefix === 'string'
+            //        ? name_prefix.trim()
+            //        : '';
+
+            const prefixMap = {
+                'dr.': 'Dr.',
+                'dr': 'Dr.',
+                'nurse': 'Nurse'
+            };
+
+            const normalizedPrefix =
+                prefixMap[prefixInput.toLowerCase()] || null;
+
+            if (prefixInput && !normalizedPrefix) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Name prefix must be Dr. or Nurse'
+                });
+            }
+
+            if (
+                typeof first_name !== 'string' ||
+                !first_name.trim() ||
+                first_name.trim().length > 150
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A valid first name is required (maximum 150 characters)'
+                });
+            }
+
+            if (
+                last_name !== undefined &&
+                last_name !== null &&
+                (typeof last_name !== 'string' ||
+                 last_name.trim().length > 150)
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Last name must be a string of maximum 150 characters'
+                });
+            }
+
+            const firstName = first_name.trim();
+            const lastName = last_name?.trim() || null;
+
+            const providerName = [
+                normalizedPrefix,
+                firstName,
+                lastName
+            ].filter(Boolean).join(' ');
+
+            if (providerName.length > 150) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Combined provider name cannot exceed 150 characters'
+                });
+            }
+
+            const optionalFields = [
+                { value: specialty, name: 'Specialty', max: 150 },
+                { value: npi_number, name: 'NPI number', max: 20 },
+                { value: email, name: 'Email', max: 255 },
+                { value: phone, name: 'Phone', max: 30 }
+            ];
+
+            for (const field of optionalFields) {
+                if (
+                    field.value !== undefined &&
+                    field.value !== null &&
+                    (typeof field.value !== 'string' ||
+                     field.value.trim().length > field.max)
+                ) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field.name} must be a string of maximum ${field.max} characters`
+                    });
+                }
             }
 
             const result = await pool.query(
                 `INSERT INTO provider_master
-                    (provider_name, specialty, npi_number, email, phone)
-                 VALUES ($1, $2, $3, $4, $5)
-                 RETURNING provider_id, provider_name, specialty,
+                    (provider_name, name_prefix, first_name, last_name,
+                     specialty, npi_number, email, phone)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 RETURNING provider_id, provider_name, name_prefix,
+                           first_name, last_name, specialty,
                            npi_number, email, phone, is_active`,
                 [
-                    provider_name.trim(),
+                    providerName,
+                    normalizedPrefix,
+                    firstName,
+                    lastName,
                     specialty?.trim() || null,
                     npi_number?.trim() || null,
                     email?.trim() || null,
@@ -6363,7 +6455,9 @@ app.put(
             }
 
             const {
-                provider_name,
+                name_prefix,
+                first_name,
+                last_name,
                 specialty,
                 npi_number,
                 email,
@@ -6371,14 +6465,78 @@ app.put(
                 is_active
             } = req.body;
 
+
             if (
-                typeof provider_name !== 'string' ||
-                !provider_name.trim() ||
-                provider_name.trim().length > 150
+                name_prefix !== undefined &&
+                name_prefix !== null &&
+                typeof name_prefix !== 'string'
             ) {
                 return res.status(400).json({
                     success: false,
-                    message: 'A valid provider name is required (maximum 150 characters)'
+                    message: 'Name prefix must be a string.'
+                });
+            }
+
+            const prefixInput =
+                typeof name_prefix === 'string'
+
+            //const prefixInput =
+            //    typeof name_prefix === 'string'
+            //        ? name_prefix.trim()
+            //        : '';
+
+            const prefixMap = {
+                'dr.': 'Dr.',
+                'dr': 'Dr.',
+                'nurse': 'Nurse'
+            };
+
+            const normalizedPrefix =
+                prefixMap[prefixInput.toLowerCase()] || null;
+
+            if (prefixInput && !normalizedPrefix) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Name prefix must be Dr. or Nurse'
+                });
+            }
+
+            if (
+                typeof first_name !== 'string' ||
+                !first_name.trim() ||
+                first_name.trim().length > 150
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A valid first name is required (maximum 150 characters)'
+                });
+            }
+
+            if (
+                last_name !== undefined &&
+                last_name !== null &&
+                (typeof last_name !== 'string' ||
+                 last_name.trim().length > 150)
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Last name must be a string of maximum 150 characters'
+                });
+            }
+
+            const firstName = first_name.trim();
+            const lastName = last_name?.trim() || null;
+
+            const providerName = [
+                normalizedPrefix,
+                firstName,
+                lastName
+            ].filter(Boolean).join(' ');
+
+            if (providerName.length > 150) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Combined provider name cannot exceed 150 characters'
                 });
             }
 
@@ -6393,7 +6551,8 @@ app.put(
                 if (
                     value !== undefined &&
                     value !== null &&
-                    (typeof value !== 'string' || value.trim().length > maxLength)
+                    (typeof value !== 'string' ||
+                     value.trim().length > maxLength)
                 ) {
                     return res.status(400).json({
                         success: false,
@@ -6415,17 +6574,24 @@ app.put(
             const result = await pool.query(
                 `UPDATE provider_master
                  SET provider_name = $1,
-                     specialty = $2,
-                     npi_number = $3,
-                     email = $4,
-                     phone = $5,
-                     is_active = COALESCE($6, is_active),
+                     name_prefix = $2,
+                     first_name = $3,
+                     last_name = $4,
+                     specialty = $5,
+                     npi_number = $6,
+                     email = $7,
+                     phone = $8,
+                     is_active = COALESCE($9, is_active),
                      updated_at = CURRENT_TIMESTAMP
-                 WHERE provider_id = $7
-                 RETURNING provider_id, provider_name, specialty,
+                 WHERE provider_id = $10
+                 RETURNING provider_id, provider_name, name_prefix,
+                           first_name, last_name, specialty,
                            npi_number, email, phone, is_active`,
                 [
-                    provider_name.trim(),
+                    providerName,
+                    normalizedPrefix,
+                    firstName,
+                    lastName,
                     specialty?.trim() || null,
                     npi_number?.trim() || null,
                     email?.trim() || null,
@@ -10124,200 +10290,480 @@ app.delete('/patient-encounters/:encounter_id', async (req, res) => {
 
 
 
-//API 1 — POST: Create patient provider
-app.post('/patient-providers', async (req, res) => {
+// PATIENT PROVIDER RELATIONSHIP API
+// Uses one relationship row per patient.
+// ==========================================
+
+function normalizePatientProviderId(value, fieldName) {
+    if (value === null || value === undefined) {
+        return null;
+    }
+
+    if (
+        typeof value !== 'number' &&
+        !(typeof value === 'string' && /^\d+$/.test(value.trim()))
+    ) {
+        const error = new Error(
+            `${fieldName} must be a positive provider ID or null.`
+        );
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const id = Number(value);
+
+    if (
+        !Number.isSafeInteger(id) ||
+        id <= 0 ||
+        id > 2147483647
+    ) {
+        const error = new Error(`${fieldName} must be a positive provider ID or null.`);
+        error.statusCode = 400;
+        throw error;
+    }
+
+    return id;
+}
+
+async function validateActivePatientProviderIds(assignments, db = pool) {
+    const ids = [...new Set(Object.values(assignments).filter(id => id !== null))];
+
+    if (ids.length === 0) {
+        return;
+    }
+
+    const result = await db.query(
+        `SELECT provider_id
+         FROM provider_master
+         WHERE provider_id = ANY($1::integer[])
+           AND is_active = TRUE`,
+        [ids]
+    );
+
+    if (result.rows.length !== ids.length) {
+        const error = new Error('One or more provider IDs are invalid or inactive.');
+        error.statusCode = 400;
+        throw error;
+    }
+}
+
+const patientProviderRelationshipSelect = `
+    SELECT
+        pp.patient_id,
+        p.first_name AS patient_first_name,
+        p.last_name AS patient_last_name,
+        pp.pcp_provider_id,
+        COALESCE(
+            NULLIF(CONCAT_WS(' ',
+                NULLIF(pcp.name_prefix, ''),
+                NULLIF(pcp.first_name, ''),
+                NULLIF(pcp.last_name, '')
+            ), ''),
+            NULLIF(pcp.provider_name, '')
+        ) AS pcp_provider_name,
+        pcp.specialty AS pcp_specialty,
+        pp.referring_provider_id,
+        COALESCE(
+            NULLIF(CONCAT_WS(' ',
+                NULLIF(refp.name_prefix, ''),
+                NULLIF(refp.first_name, ''),
+                NULLIF(refp.last_name, '')
+            ), ''),
+            NULLIF(refp.provider_name, '')
+        ) AS referring_provider_name,
+        refp.specialty AS referring_specialty,
+        pp.rendering_provider_id,
+        COALESCE(
+            NULLIF(CONCAT_WS(' ',
+                NULLIF(rend.name_prefix, ''),
+                NULLIF(rend.first_name, ''),
+                NULLIF(rend.last_name, '')
+            ), ''),
+            NULLIF(rend.provider_name, '')
+        ) AS rendering_provider_name,
+        rend.specialty AS rendering_specialty,
+        pp.is_active,
+        pp.created_at,
+        pp.updated_at
+    FROM patient_providers pp
+    INNER JOIN patients p
+        ON p.patient_id = pp.patient_id
+    LEFT JOIN provider_master pcp
+        ON pcp.provider_id = pp.pcp_provider_id
+    LEFT JOIN provider_master refp
+        ON refp.provider_id = pp.referring_provider_id
+    LEFT JOIN provider_master rend
+        ON rend.provider_id = pp.rendering_provider_id
+`;
+
+
+// POST: Create or reactivate a patient's provider relationships
+app.post('/patient-providers', authenticateToken, async (req, res) => {
     try {
-        const {
-            patient_id,
-            provider_name,
-            provider_type,
-            specialty,
-            npi_number,
-            organization_name,
-            facility_name,
-            phone,
-            email,
-            address,
-            primary_provider,
-            status,
-            notes
-        } = req.body;
+        if (
+            !Object.prototype.hasOwnProperty.call(req.body || {}, 'patient_id') ||
+            req.body.patient_id === null ||
+            req.body.patient_id === undefined ||
+            req.body.patient_id === ''
+        ) {
+            return res.status(400).json({
+                error: 'patient_id is required.'
+            });
+        }
+
+        const patientId = normalizePatientProviderId(
+            req.body.patient_id,
+            'patient_id'
+        );
+
+        if (!(await hasPatientAccess(req.user, patientId))) {
+            return res.status(403).json({
+                error: 'You do not have access to this patient.'
+            });
+        }
+
+        const assignments = {
+            pcp_provider_id: normalizePatientProviderId(
+                req.body.pcp_provider_id,
+                'pcp_provider_id'
+            ),
+            referring_provider_id: normalizePatientProviderId(
+                req.body.referring_provider_id,
+                'referring_provider_id'
+            ),
+            rendering_provider_id: normalizePatientProviderId(
+                req.body.rendering_provider_id,
+                'rendering_provider_id'
+            )
+        };
+
+        if (Object.values(assignments).every(id => id === null)) {
+            return res.status(400).json({
+                error: 'At least one provider assignment is required.'
+            });
+        }
+
+        await validateActivePatientProviderIds(assignments);
 
         const result = await pool.query(
             `INSERT INTO patient_providers (
-                patient_id, provider_name, provider_type,
-                specialty, npi_number, organization_name,
-                facility_name, phone, email, address,
-                primary_provider, status, notes
+                patient_id,
+                pcp_provider_id,
+                referring_provider_id,
+                rendering_provider_id,
+                is_active,
+                created_at,
+                updated_at
             )
-            VALUES (
-                $1, $2, $3, $4, $5, $6, $7,
-                $8, $9, $10, COALESCE($11, FALSE),
-                COALESCE($12, 'Active'), $13
-            )
+            VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW())
+            ON CONFLICT (patient_id)
+            DO UPDATE SET
+                pcp_provider_id = EXCLUDED.pcp_provider_id,
+                referring_provider_id = EXCLUDED.referring_provider_id,
+                rendering_provider_id = EXCLUDED.rendering_provider_id,
+                is_active = TRUE,
+                updated_at = NOW()
+            WHERE patient_providers.is_active = FALSE
             RETURNING *`,
             [
-                patient_id, provider_name, provider_type,
-                specialty, npi_number, organization_name,
-                facility_name, phone, email, address,
-                primary_provider, status, notes
+                patientId,
+                assignments.pcp_provider_id,
+                assignments.referring_provider_id,
+                assignments.rendering_provider_id
             ]
         );
+
+        if (result.rows.length === 0) {
+            return res.status(409).json({
+                error: 'An active provider relationship already exists for this patient.'
+            });
+        }
 
         res.status(201).json(result.rows[0]);
 
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: 'Failed to create patient provider' });
-    }
-});
-
-
-//API 2 — GET: Retrieve all active providers
-app.get('/patient-providers', async (req, res) => {
-    try {
-        const result = await pool.query(
-            `SELECT *
-             FROM patient_providers
-             WHERE is_active = TRUE
-             ORDER BY provider_name`
-        );
-
-        res.json(result.rows);
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: 'Failed to retrieve providers' });
-    }
-});
-
-
-
-//API 3 — GET: Retrieve providers for one patient
-app.get('/patient-providers/patient/:patient_id', async (req, res) => {
-    try {
-        const { patient_id } = req.params;
-
-        const result = await pool.query(
-            `SELECT *
-             FROM patient_providers
-             WHERE patient_id = $1
-             AND is_active = TRUE
-             ORDER BY primary_provider DESC, provider_name`,
-            [patient_id]
-        );
-
-        res.json(result.rows);
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: 'Failed to retrieve patient providers' });
-    }
-});
-
-
-
-//API 4 — PUT: Update patient provider
-app.put('/patient-providers/:patient_provider_id', async (req, res) => {
-    try {
-        const { patient_provider_id } = req.params;
-
-        const {
-            patient_id,
-            provider_name,
-            provider_type,
-            specialty,
-            npi_number,
-            organization_name,
-            facility_name,
-            phone,
-            email,
-            address,
-            primary_provider,
-            status,
-            notes
-        } = req.body;
-
-        const result = await pool.query(
-            `UPDATE patient_providers
-             SET patient_id = $1,
-                 provider_name = $2,
-                 provider_type = $3,
-                 specialty = $4,
-                 npi_number = $5,
-                 organization_name = $6,
-                 facility_name = $7,
-                 phone = $8,
-                 email = $9,
-                 address = $10,
-                 primary_provider = $11,
-                 status = $12,
-                 notes = $13
-             WHERE patient_provider_id = $14
-             AND is_active = TRUE
-             RETURNING *`,
-            [
-                patient_id, provider_name, provider_type,
-                specialty, npi_number, organization_name,
-                facility_name, phone, email, address,
-                primary_provider, status, notes,
-                patient_provider_id
-            ]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({ error: 'Patient provider not found' });
+        if (error.statusCode) {
+            return res.status(error.statusCode).json({ error: error.message });
         }
 
-        res.json(result.rows[0]);
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: 'Failed to update patient provider' });
-    }
-});
-
-
-//API 5 — DELETE: Soft-delete patient provider
-app.delete('/patient-providers/:patient_provider_id', async (req, res) => {
-    try {
-        const { patient_provider_id } = req.params;
-
-        const result = await pool.query(
-            `UPDATE patient_providers
-             SET is_active = FALSE
-             WHERE patient_provider_id = $1
-             AND is_active = TRUE
-             RETURNING *`,
-            [patient_provider_id]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({ error: 'Patient provider not found' });
-        }
-
-        res.json({
-            message: 'Patient provider deactivated successfully',
-            provider: result.rows[0]
+        console.error('Create patient provider relationship error:', error);
+        res.status(500).json({
+            error: 'Failed to create patient provider relationship.'
         });
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: 'Failed to deactivate patient provider' });
     }
 });
 
 
+// GET: Retrieve relationships for patients the user can access
+app.get('/patient-providers', authenticateToken, async (req, res) => {
+    try {
+        if (!['admin', 'doctor', 'nurse'].includes(req.user.role)) {
+            return res.status(403).json({
+                error: 'You do not have permission to retrieve provider relationships.'
+            });
+        }
+
+        const result = await pool.query(
+            `${patientProviderRelationshipSelect}
+             WHERE pp.is_active = TRUE
+               AND p.is_active = TRUE
+               AND (
+                   $1 = 'admin'
+                   OR EXISTS (
+                       SELECT 1
+                       FROM patient_user_assignments a
+                       WHERE a.patient_id = pp.patient_id
+                         AND a.user_id = $2
+                         AND a.assignment_role = $1
+                         AND a.is_active = TRUE
+                   )
+               )
+             ORDER BY p.last_name, p.first_name`,
+            [req.user.role, req.user.user_id]
+        );
+
+        res.json(result.rows);
+
+    } catch (error) {
+        console.error('Retrieve patient provider relationships error:', error);
+        res.status(500).json({
+            error: 'Failed to retrieve provider relationships.'
+        });
+    }
+});
 
 
+// GET: Retrieve provider relationships for one patient
+app.get(
+    '/patient-providers/patient/:patient_id',
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const patientId = normalizePatientProviderId(
+                req.params.patient_id,
+                'patient_id'
+            );
+
+            if (!(await hasPatientAccess(req.user, patientId))) {
+                return res.status(403).json({
+                    error: 'You do not have access to this patient.'
+                });
+            }
+
+            const result = await pool.query(
+                `${patientProviderRelationshipSelect}
+                 WHERE pp.patient_id = $1
+                   AND pp.is_active = TRUE
+                   AND p.is_active = TRUE`,
+                [patientId]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    error: 'No active provider relationship found for this patient.'
+                });
+            }
+
+            res.json(result.rows[0]);
+
+        } catch (error) {
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ error: error.message });
+            }
+
+            console.error('Retrieve patient provider relationship error:', error);
+            res.status(500).json({
+                error: 'Failed to retrieve patient provider relationship.'
+            });
+        }
+    }
+);
 
 
+// PUT: Update selected provider roles for one patient
+app.put(
+    '/patient-providers/:patient_id',
+    authenticateToken,
+    async (req, res) => {
+        let client = null;
+        let transactionStarted = false;
+
+        try {
+            client = await pool.connect();
+
+            const patientId = normalizePatientProviderId(
+                req.params.patient_id,
+                'patient_id'
+            );
+
+            if (!(await hasPatientAccess(req.user, patientId))) {
+                return res.status(403).json({
+                    error: 'You do not have access to this patient.'
+                });
+            }
+
+            const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+                ? req.body
+                : {};
+
+            const allowedFields = [
+                'pcp_provider_id',
+                'referring_provider_id',
+                'rendering_provider_id'
+            ];
+
+            const suppliedFields = allowedFields.filter(field =>
+                Object.prototype.hasOwnProperty.call(body, field)
+            );
+
+            if (suppliedFields.length === 0) {
+                return res.status(400).json({
+                    error: 'At least one provider role field must be supplied.'
+                });
+            }
+
+            await client.query('BEGIN');
+            transactionStarted = true;
+
+            const current = await client.query(
+                `SELECT pcp_provider_id,
+                        referring_provider_id,
+                        rendering_provider_id
+                 FROM patient_providers
+                 WHERE patient_id = $1
+                   AND is_active = TRUE
+                 FOR UPDATE`,
+                [patientId]
+            );
+
+            if (current.rows.length === 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+                return res.status(404).json({
+                    error: 'Active patient provider relationship not found.'
+                });
+            }
+
+            const assignments = {
+                pcp_provider_id: current.rows[0].pcp_provider_id,
+                referring_provider_id: current.rows[0].referring_provider_id,
+                rendering_provider_id: current.rows[0].rendering_provider_id
+            };
+
+            for (const field of suppliedFields) {
+                assignments[field] = normalizePatientProviderId(
+                    body[field],
+                    field
+                );
+            }
+
+            if (Object.values(assignments).every(id => id === null)) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+                return res.status(400).json({
+                    error: 'At least one provider assignment is required.'
+                });
+            }
+
+            await validateActivePatientProviderIds(assignments, client);
+
+            const result = await client.query(
+                `UPDATE patient_providers
+                 SET pcp_provider_id = $2,
+                     referring_provider_id = $3,
+                     rendering_provider_id = $4,
+                     updated_at = NOW()
+                 WHERE patient_id = $1
+                   AND is_active = TRUE
+                 RETURNING *`,
+                [
+                    patientId,
+                    assignments.pcp_provider_id,
+                    assignments.referring_provider_id,
+                    assignments.rendering_provider_id
+                ]
+            );
+
+            await client.query('COMMIT');
+            transactionStarted = false;
+
+            res.json(result.rows[0]);
+
+        } catch (error) {
+            if (client && transactionStarted) {
+                await client.query('ROLLBACK').catch(() => {});
+                transactionStarted = false;
+            }
+
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ error: error.message });
+            }
+
+            console.error('Update patient provider relationship error:', error);
+            res.status(500).json({
+                error: 'Failed to update patient provider relationship.'
+            });
+
+        } finally {
+            if (client) {
+                client.release();
+            }
+        }
+    }
+);
 
 
+// DELETE: Soft-deactivate one patient's provider relationship
+app.delete(
+    '/patient-providers/:patient_id',
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const patientId = normalizePatientProviderId(
+                req.params.patient_id,
+                'patient_id'
+            );
 
+            if (!(await hasPatientAccess(req.user, patientId))) {
+                return res.status(403).json({
+                    error: 'You do not have access to this patient.'
+                });
+            }
 
+            const result = await pool.query(
+                `UPDATE patient_providers
+                 SET is_active = FALSE,
+                     updated_at = NOW()
+                 WHERE patient_id = $1
+                   AND is_active = TRUE
+                 RETURNING *`,
+                [patientId]
+            );
 
-//API 1 – POST: Create patient pharmacy
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    error: 'Active patient provider relationship not found.'
+                });
+            }
+
+            res.json({
+                message: 'Patient provider relationship deactivated successfully.',
+                relationship: result.rows[0]
+            });
+
+        } catch (error) {
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ error: error.message });
+            }
+
+            console.error('Deactivate patient provider relationship error:', error);
+            res.status(500).json({
+                error: 'Failed to deactivate patient provider relationship.'
+            });
+        }
+    }
+);
+
 app.post('/patient-pharmacy', async (req, res) => {
     try {
         const {
