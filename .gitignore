@@ -11,6 +11,7 @@ logs/
 *.old
 *.dump
 *.sql
+!migrations/20261225_provider_relationship_redesign.sql
 *.log
 
 db_etc.txt

@@ -540,11 +540,26 @@ function showAssistantScreen() {
                 <form id="providerMasterForm">
                     <input type="hidden" id="providerMasterId">
 
+
                     <div class="add-patient-grid">
                         <div class="form-field">
-                            <label for="providerMasterName">Provider Name *</label>
-                            <input id="providerMasterName" required maxlength="150">
+                            <label for="providerMasterPrefix">Prefix</label>
+                            <select id="providerMasterPrefix">
+                                <option value="">None</option>
+                                <option value="Dr.">Dr.</option>
+                                <option value="Nurse">Nurse</option>
+                            </select>
                         </div>
+                        <div class="form-field">
+                            <label for="providerMasterFirstName">First Name *</label>
+                            <input id="providerMasterFirstName" required maxlength="75">
+                        </div>
+                        <div class="form-field">
+                            <label for="providerMasterLastName">Last Name</label>
+                            <input id="providerMasterLastName" maxlength="75">
+                        </div>
+
+
                         <div class="form-field">
                             <label for="providerMasterSpecialty">Specialty</label>
                             <input id="providerMasterSpecialty" maxlength="150">
@@ -1394,7 +1409,7 @@ function renderPatients() {
 
             values.forEach((value) => {
                 const cell = document.createElement('td');
-                cell.textContent = value ?? '�';
+                cell.textContent = value ?? '\uFFFD';
                 row.appendChild(cell);
             });
 
@@ -1493,7 +1508,11 @@ async function loadAppointmentProviders() {
     data.providers.forEach((item) => {
         const option = document.createElement('option');
         option.value = String(item.provider_id);
-        option.textContent = item.provider_name;
+        option.textContent = [
+            item.name_prefix,
+            item.first_name,
+            item.last_name
+        ].filter(Boolean).join(' ') || item.provider_name;
         select.appendChild(option);
     });
 }
@@ -1565,7 +1584,11 @@ async function loadMasterData() {
             const row = document.createElement('tr');
 
             row.innerHTML = `
-                <td>${escapeHTML(provider.provider_name || '')}</td>
+                <td>${escapeHTML([
+                    provider.name_prefix,
+                    provider.first_name,
+                    provider.last_name
+                ].filter(Boolean).join(' ') || provider.provider_name || '')}</td>
                 <td>${escapeHTML(provider.specialty || '')}</td>
                 <td>${escapeHTML(provider.npi_number || '')}</td>
                 <td>${provider.is_active ? 'Active' : 'Inactive'}</td>
@@ -1632,7 +1655,9 @@ async function saveProviderMaster(event) {
     const id = document.getElementById('providerMasterId').value;
 
     const payload = {
-        provider_name: document.getElementById('providerMasterName').value.trim(),
+        name_prefix: document.getElementById('providerMasterPrefix').value,
+        first_name: document.getElementById('providerMasterFirstName').value.trim(),
+        last_name: document.getElementById('providerMasterLastName').value.trim(),
         specialty: document.getElementById('providerMasterSpecialty').value.trim(),
         npi_number: document.getElementById('providerMasterNpi').value.trim(),
         email: document.getElementById('providerMasterEmail').value.trim(),
@@ -1685,7 +1710,9 @@ async function handleProviderMasterAction(event) {
         if (!provider) return;
 
         document.getElementById('providerMasterId').value = provider.provider_id;
-        document.getElementById('providerMasterName').value = provider.provider_name || '';
+        document.getElementById('providerMasterPrefix').value = provider.name_prefix || '';
+        document.getElementById('providerMasterFirstName').value = provider.first_name || '';
+        document.getElementById('providerMasterLastName').value = provider.last_name || '';
         document.getElementById('providerMasterSpecialty').value = provider.specialty || '';
         document.getElementById('providerMasterNpi').value = provider.npi_number || '';
         document.getElementById('providerMasterEmail').value = provider.email || '';
@@ -1714,12 +1741,15 @@ async function handleProviderMasterAction(event) {
                         'Content-Type': 'application/json',
                         'Authorization': `Bearer ${authToken}`
                     },
+
                     body: JSON.stringify({
-                        provider_name: provider.provider_name,
-                        specialty: provider.specialty,
-                        npi_number: provider.npi_number,
-                        email: provider.email,
-                        phone: provider.phone,
+                        name_prefix: provider.name_prefix || '',
+                        first_name: provider.first_name || '',
+                        last_name: provider.last_name || '',
+                        specialty: provider.specialty || '',
+                        npi_number: provider.npi_number || '',
+                        email: provider.email || '',
+                        phone: provider.phone || '',
                         is_active: !provider.is_active
                     })
                 }
@@ -2018,6 +2048,537 @@ async function submitNewAppointment(event) {
 
 
 // Retrieve and display one patient using the existing protected API.
+async function loadPatientProviderAssignments(patientId, container) {
+    const panel = document.createElement('section');
+    panel.className = 'patient-provider-panel';
+
+    const heading = document.createElement('h3');
+    heading.textContent = 'Provider Assignments';
+    panel.appendChild(heading);
+
+    const description = document.createElement('p');
+    description.textContent =
+        'Assign the primary care, referring, and rendering providers for this patient.';
+    panel.appendChild(description);
+
+    const grid = document.createElement('div');
+    grid.className = 'patient-provider-grid';
+    panel.appendChild(grid);
+
+    const controls = [
+        { key: 'pcp_provider_id', label: 'Primary Care Provider (PCP)' },
+        { key: 'referring_provider_id', label: 'Referring Provider' },
+        { key: 'rendering_provider_id', label: 'Rendering Provider' }
+    ];
+
+    const selects = {};
+
+    controls.forEach((item) => {
+        const field = document.createElement('label');
+        field.className = 'patient-provider-field';
+        field.textContent = item.label;
+
+        const select = document.createElement('select');
+        select.className = 'patient-provider-select';
+        select.appendChild(new Option('Not assigned', ''));
+
+        field.appendChild(select);
+        grid.appendChild(field);
+
+        selects[item.key] = select;
+    });
+
+    const actions = document.createElement('div');
+    actions.className = 'patient-provider-actions';
+
+    const saveButton = document.createElement('button');
+    saveButton.type = 'button';
+    saveButton.className = 'primary-button';
+    saveButton.textContent = 'Save Provider Assignments';
+
+    const message = document.createElement('p');
+    message.className = 'patient-provider-message';
+    message.setAttribute('role', 'status');
+
+    actions.appendChild(saveButton);
+    panel.appendChild(actions);
+    panel.appendChild(message);
+    container.appendChild(panel);
+
+    try {
+        const headers = {
+            'Authorization': `Bearer ${authToken}`
+        };
+
+        const [providerResponse, relationshipResponse] = await Promise.all([
+            fetch('/api/master-data/providers', { headers }),
+            fetch(
+                `/patient-providers/patient/${encodeURIComponent(patientId)}`,
+                { headers }
+            )
+        ]);
+
+        if (selectedPatientId !== patientId) return;
+
+        if (!providerResponse.ok) {
+            throw new Error('Unable to load the active provider list.');
+        }
+
+        const providerData = await providerResponse.json();
+
+        if (!providerData.success || !Array.isArray(providerData.providers)) {
+            throw new Error('Unexpected provider-list response.');
+        }
+
+        let relationship = null;
+
+        if (relationshipResponse.ok) {
+            relationship = await relationshipResponse.json();
+        } else if (relationshipResponse.status !== 404) {
+            const errorData = await relationshipResponse.json().catch(() => ({}));
+            throw new Error(
+                errorData.error || 'Unable to load existing provider assignments.'
+            );
+        }
+
+        providerData.providers.forEach((provider) => {
+            const providerName = [
+                provider.name_prefix,
+                provider.first_name,
+                provider.last_name
+            ].filter(Boolean).join(' ') || provider.provider_name;
+
+            controls.forEach((item) => {
+                const option = new Option(
+                    providerName,
+                    String(provider.provider_id)
+                );
+                selects[item.key].appendChild(option);
+            });
+        });
+
+        if (relationship) {
+            controls.forEach((item) => {
+                selects[item.key].value =
+                    relationship[item.key] == null
+                        ? ''
+                        : String(relationship[item.key]);
+            });
+        }
+
+        saveButton.addEventListener('click', async () => {
+            const payload = {};
+
+            controls.forEach((item) => {
+                payload[item.key] = selects[item.key].value || null;
+            });
+
+            if (controls.every(item => payload[item.key] === null)) {
+                message.textContent =
+                    'Assign at least one provider before saving.';
+                return;
+            }
+
+            saveButton.disabled = true;
+            message.textContent = 'Saving provider assignments...';
+
+            try {
+                const isUpdate = Boolean(relationship);
+
+                const response = await fetch(
+                    isUpdate
+                        ? `/patient-providers/${encodeURIComponent(patientId)}`
+                        : '/patient-providers',
+                    {
+                        method: isUpdate ? 'PUT' : 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${authToken}`
+                        },
+                        body: JSON.stringify(
+                            isUpdate
+                                ? payload
+                                : { patient_id: patientId, ...payload }
+                        )
+                    }
+                );
+
+                const result = await response.json().catch(() => ({}));
+
+                if (!response.ok) {
+                    throw new Error(
+                        result.error || 'Unable to save provider assignments.'
+                    );
+                }
+
+                relationship = result;
+                message.textContent = 'Provider assignments saved successfully.';
+            } catch (error) {
+                message.textContent = error.message;
+            } finally {
+                saveButton.disabled = false;
+            }
+        });
+
+    } catch (error) {
+        message.textContent = error.message;
+        saveButton.disabled = true;
+    }
+}
+async function showPatientEditForm(patientId, patient) {
+    if (!['admin', 'doctor', 'nurse'].includes(currentUser?.role)) {
+        return;
+    }
+
+    const view = document.getElementById('patientDetailsView');
+    const content = document.getElementById('patientDetailsContent');
+
+    document.getElementById('editPatientFormSection')?.remove();
+    content.hidden = true;
+
+    const section = document.createElement('section');
+    section.id = 'editPatientFormSection';
+    section.className = 'add-patient-section';
+
+    const heading = document.createElement('h3');
+    heading.textContent = 'Edit Patient';
+    section.appendChild(heading);
+
+    const description = document.createElement('p');
+    description.textContent = 'Update patient information and provider assignments below.';
+    section.appendChild(description);
+
+    const form = document.createElement('form');
+    form.id = 'editPatientForm';
+
+    const grid = document.createElement('div');
+    grid.className = 'add-patient-grid';
+
+    const fields = [
+        { name: 'first_name', label: 'First Name *', type: 'text', required: true, maxLength: 100 },
+        { name: 'last_name', label: 'Last Name *', type: 'text', required: true, maxLength: 100 },
+        { name: 'date_of_birth', label: 'Date of Birth *', type: 'date', required: true },
+        { name: 'gender', label: 'Gender', type: 'select' },
+        { name: 'email', label: 'Email', type: 'email', maxLength: 254 },
+        { name: 'phone', label: 'Phone', type: 'tel', maxLength: 30 }
+    ];
+
+    fields.forEach((item) => {
+        const field = document.createElement('div');
+        field.className = 'form-field';
+
+        const label = document.createElement('label');
+        label.textContent = item.label;
+
+        const control = document.createElement(
+            item.type === 'select' ? 'select' : 'input'
+        );
+
+        control.name = item.name;
+        control.id = `editPatient_${item.name}`;
+
+        if (item.type !== 'select') {
+            control.type = item.type;
+        }
+
+        if (item.required) control.required = true;
+        if (item.maxLength) control.maxLength = item.maxLength;
+
+        if (item.type === 'select') {
+            [
+                ['', 'Select gender'],
+                ['Male', 'Male'],
+                ['Female', 'Female'],
+                ['Other', 'Other'],
+                ['Prefer not to say', 'Prefer not to say']
+            ].forEach(([value, text]) => {
+                control.appendChild(new Option(text, value));
+            });
+        }
+
+        const currentValue = patient[item.name];
+
+        control.value = item.name === 'date_of_birth'
+            ? String(currentValue || '').slice(0, 10)
+            : (currentValue ?? '');
+
+        label.htmlFor = control.id;
+        field.appendChild(label);
+        field.appendChild(control);
+        grid.appendChild(field);
+    });
+
+    form.appendChild(grid);
+
+    // Provider assignments are part of this same Edit Patient form.
+    const providerSection = document.createElement('section');
+    providerSection.className = 'patient-provider-panel';
+
+    const providerHeading = document.createElement('h3');
+    providerHeading.textContent = 'Provider Assignments';
+    providerSection.appendChild(providerHeading);
+
+    const providerDescription = document.createElement('p');
+    providerDescription.textContent =
+        'Assign the primary care, referring, and rendering providers for this patient.';
+    providerSection.appendChild(providerDescription);
+
+    const providerGrid = document.createElement('div');
+    providerGrid.className = 'patient-provider-grid';
+    providerSection.appendChild(providerGrid);
+
+    const providerControls = [
+        { key: 'pcp_provider_id', label: 'Primary Care Provider (PCP)' },
+        { key: 'referring_provider_id', label: 'Referring Provider' },
+        { key: 'rendering_provider_id', label: 'Rendering Provider' }
+    ];
+
+    const providerSelects = {};
+
+    providerControls.forEach((item) => {
+        const field = document.createElement('label');
+        field.className = 'patient-provider-field';
+        field.textContent = item.label;
+
+        const select = document.createElement('select');
+        select.className = 'patient-provider-select';
+        select.name = item.key;
+        select.id = `editPatient_${item.key}`;
+        select.appendChild(new Option('Not assigned', ''));
+
+        field.appendChild(select);
+        providerGrid.appendChild(field);
+        providerSelects[item.key] = select;
+    });
+
+    form.appendChild(providerSection);
+
+    const status = document.createElement('p');
+    status.className = 'patients-status';
+    status.setAttribute('role', 'status');
+    form.appendChild(status);
+
+    const actions = document.createElement('div');
+    actions.className = 'add-patient-actions';
+
+    const saveButton = document.createElement('button');
+    saveButton.type = 'submit';
+    saveButton.className = 'login-button';
+    saveButton.textContent = 'Save Changes';
+    saveButton.disabled = true;
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.className = 'secondary-button';
+    cancelButton.textContent = 'Cancel';
+
+    actions.appendChild(saveButton);
+    actions.appendChild(cancelButton);
+    form.appendChild(actions);
+
+    section.appendChild(form);
+    view.appendChild(section);
+
+    let relationship = null;
+    let providersLoaded = false;
+
+    cancelButton.addEventListener('click', () => {
+        section.remove();
+        content.hidden = false;
+    });
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+
+        if (selectedPatientId !== patientId || !authToken) {
+            status.textContent = 'Patient selection or session has changed.';
+            return;
+        }
+
+        if (!providersLoaded) {
+            status.textContent = 'Provider assignments have not finished loading.';
+            return;
+        }
+
+        saveButton.disabled = true;
+        cancelButton.disabled = true;
+        status.textContent = 'Saving patient changes...';
+
+        const updatedPatient = {
+            first_name: form.elements.namedItem('first_name').value.trim(),
+            last_name: form.elements.namedItem('last_name').value.trim(),
+            date_of_birth: form.elements.namedItem('date_of_birth').value,
+            gender: form.elements.namedItem('gender').value,
+            email: form.elements.namedItem('email').value.trim(),
+            phone: form.elements.namedItem('phone').value.trim()
+        };
+
+        const providerPayload = {};
+        providerControls.forEach((item) => {
+            providerPayload[item.key] = providerSelects[item.key].value || null;
+        });
+
+        const hasProviderAssignment = providerControls.some(
+            item => providerPayload[item.key] !== null
+        );
+
+        try {
+            const patientResponse = await fetch(
+                `/api/patients/${encodeURIComponent(patientId)}`,
+                {
+                    method: 'PUT',
+                    headers: {
+                        'Authorization': `Bearer ${authToken}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(updatedPatient)
+                }
+            );
+
+            const patientResult = await patientResponse.json().catch(() => ({}));
+
+            if (!patientResponse.ok || patientResult.success === false) {
+                throw new Error(
+                    patientResult.message ||
+                    patientResult.error ||
+                    'Unable to save patient changes.'
+                );
+            }
+
+            status.textContent = 'Patient details saved. Saving provider assignments...';
+
+            let providerResponse;
+
+            if (relationship && !hasProviderAssignment) {
+                providerResponse = await fetch(
+                    `/patient-providers/${encodeURIComponent(patientId)}`,
+                    {
+                        method: 'DELETE',
+                        headers: {
+                            'Authorization': `Bearer ${authToken}`
+                        }
+                    }
+                );
+            } else if (relationship && hasProviderAssignment) {
+                providerResponse = await fetch(
+                    `/patient-providers/${encodeURIComponent(patientId)}`,
+                    {
+                        method: 'PUT',
+                        headers: {
+                            'Authorization': `Bearer ${authToken}`,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(providerPayload)
+                    }
+                );
+            } else if (!relationship && hasProviderAssignment) {
+                providerResponse = await fetch('/patient-providers', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${authToken}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        patient_id: patientId,
+                        ...providerPayload
+                    })
+                });
+            }
+
+            if (providerResponse) {
+                const providerResult = await providerResponse.json().catch(() => ({}));
+
+                if (!providerResponse.ok) {
+                    throw new Error(
+                        `Patient details were saved, but provider assignments were not saved: ${
+                            providerResult.error || 'Provider assignment update failed.'
+                        }`
+                    );
+                }
+            }
+
+            status.textContent = 'Patient and provider assignments saved successfully.';
+            await showPatientDetails(patientId);
+
+        } catch (error) {
+            status.textContent = error.message;
+            saveButton.disabled = false;
+            cancelButton.disabled = false;
+        }
+    });
+
+    // Load active providers and the patient's current assignments.
+    status.textContent = 'Loading provider assignments...';
+
+    try {
+        const headers = {
+            'Authorization': `Bearer ${authToken}`
+        };
+
+        const [providerResponse, relationshipResponse] = await Promise.all([
+            fetch('/api/master-data/providers', { headers }),
+            fetch(
+                `/patient-providers/patient/${encodeURIComponent(patientId)}`,
+                { headers }
+            )
+        ]);
+
+        if (selectedPatientId !== patientId) return;
+
+        if (!providerResponse.ok) {
+            throw new Error('Unable to load the active provider list.');
+        }
+
+        const providerData = await providerResponse.json();
+
+        if (!providerData.success || !Array.isArray(providerData.providers)) {
+            throw new Error('Unexpected provider-list response.');
+        }
+
+        if (relationshipResponse.ok) {
+            relationship = await relationshipResponse.json();
+        } else if (relationshipResponse.status !== 404) {
+            const errorData = await relationshipResponse.json().catch(() => ({}));
+            throw new Error(
+                errorData.error || 'Unable to load existing provider assignments.'
+            );
+        }
+
+        providerData.providers.forEach((provider) => {
+            const providerName = [
+                provider.name_prefix,
+                provider.first_name,
+                provider.last_name
+            ].filter(Boolean).join(' ') || provider.provider_name;
+
+            providerControls.forEach((item) => {
+                providerSelects[item.key].appendChild(
+                    new Option(providerName, String(provider.provider_id))
+                );
+            });
+        });
+
+        if (relationship) {
+            providerControls.forEach((item) => {
+                providerSelects[item.key].value =
+                    relationship[item.key] == null
+                        ? ''
+                        : String(relationship[item.key]);
+            });
+        }
+
+        providersLoaded = true;
+        status.textContent = '';
+        saveButton.disabled = false;
+
+    } catch (error) {
+        status.textContent = `Unable to load provider assignments: ${error.message}`;
+        saveButton.disabled = true;
+    }
+
+    form.elements.namedItem('first_name').focus();
+}
+
 async function showPatientDetails(patientId) {
     if (!authToken) {
         return;
@@ -2028,6 +2589,8 @@ async function showPatientDetails(patientId) {
 
     const status = document.getElementById('patientDetailsStatus');
     const content = document.getElementById('patientDetailsContent');
+    document.getElementById('editPatientFormSection')?.remove();
+    content.hidden = false;
 
     status.textContent = 'Loading patient details...';
     content.replaceChildren();
@@ -2070,6 +2633,43 @@ async function showPatientDetails(patientId) {
         }
 
         const patient = data.patient;
+        const toolbar = document.querySelector(
+            '#patientDetailsView .patients-toolbar'
+        );
+        const backButton = document.getElementById(
+            'patientDetailsBackButton'
+        );
+
+        let toolbarActions = toolbar.querySelector(
+            '.patients-toolbar-actions'
+        );
+
+        if (!toolbarActions) {
+            toolbarActions = document.createElement('div');
+            toolbarActions.className = 'patients-toolbar-actions';
+            toolbar.appendChild(toolbarActions);
+            toolbarActions.appendChild(backButton);
+        }
+
+        let editButton = document.getElementById('editPatientButton');
+
+        if (!editButton) {
+            editButton = document.createElement('button');
+            editButton.type = 'button';
+            editButton.id = 'editPatientButton';
+            editButton.className = 'primary-button';
+            editButton.textContent = 'Edit Patient';
+            toolbarActions.insertBefore(editButton, backButton);
+        }
+
+        const canEditPatient = [
+            'admin',
+            'doctor',
+            'nurse'
+        ].includes(currentUser?.role);
+
+        editButton.hidden = !canEditPatient;
+        editButton.onclick = () => showPatientEditForm(patientId, patient);
 
         const fields = [
             ['Patient ID', patient.patient_id],
@@ -2091,12 +2691,17 @@ async function showPatientDetails(patientId) {
 
             const fieldValue = document.createElement('strong');
             fieldValue.className = 'patient-detail-value';
-            fieldValue.textContent = value ?? '�';
+            fieldValue.textContent = value ?? '\uFFFD';
 
             card.appendChild(label);
             card.appendChild(fieldValue);
             content.appendChild(card);
         });
+
+
+        await loadPatientProviderAssignmentSummary(patientId, content);
+
+        if (selectedPatientId !== patientId) return;
 
         status.textContent = 'Patient details loaded successfully.';
 
@@ -2106,6 +2711,106 @@ async function showPatientDetails(patientId) {
         }
 
         status.textContent = error.message;
+    }
+}
+
+// Display provider assignments as read-only patient detail cards.
+async function loadPatientProviderAssignmentSummary(patientId, container) {
+    const panel = document.createElement('section');
+    panel.className = 'patient-provider-panel';
+
+    const heading = document.createElement('h3');
+    heading.textContent = 'Provider Assignments';
+    panel.appendChild(heading);
+
+    const grid = document.createElement('div');
+    grid.className = 'patient-provider-grid';
+    panel.appendChild(grid);
+
+    container.appendChild(panel);
+
+    const controls = [
+        { key: 'pcp_provider_id', label: 'Primary Care Provider (PCP)' },
+        { key: 'referring_provider_id', label: 'Referring Provider' },
+        { key: 'rendering_provider_id', label: 'Rendering Provider' }
+    ];
+
+    try {
+        const headers = {
+            'Authorization': `Bearer ${authToken}`
+        };
+
+        const [providerResponse, relationshipResponse] = await Promise.all([
+            fetch('/api/master-data/providers', { headers }),
+            fetch(
+                `/patient-providers/patient/${encodeURIComponent(patientId)}`,
+                { headers }
+            )
+        ]);
+
+        if (selectedPatientId !== patientId) return;
+
+        if (!providerResponse.ok) {
+            throw new Error('Unable to load the provider list.');
+        }
+
+        const providerData = await providerResponse.json();
+
+        if (!providerData.success || !Array.isArray(providerData.providers)) {
+            throw new Error('Unexpected provider-list response.');
+        }
+
+        let relationship = null;
+
+        if (relationshipResponse.ok) {
+            relationship = await relationshipResponse.json();
+        } else if (relationshipResponse.status !== 404) {
+            const errorData = await relationshipResponse.json().catch(() => ({}));
+            throw new Error(
+                errorData.error || 'Unable to load provider assignments.'
+            );
+        }
+
+        const providerNames = new Map();
+
+        providerData.providers.forEach((provider) => {
+            const name = [
+                provider.name_prefix,
+                provider.first_name,
+                provider.last_name
+            ].filter(Boolean).join(' ') || provider.provider_name;
+
+            providerNames.set(String(provider.provider_id), name);
+        });
+
+        controls.forEach((item) => {
+            const card = document.createElement('div');
+            card.className = 'patient-detail-card';
+
+            const label = document.createElement('span');
+            label.className = 'patient-detail-label';
+            label.textContent = item.label;
+
+            const value = document.createElement('strong');
+            value.className = 'patient-detail-value';
+
+            const providerId = relationship?.[item.key];
+            value.textContent = providerId == null
+                ? 'Not assigned'
+                : (providerNames.get(String(providerId)) || 'Provider unavailable');
+
+            card.appendChild(label);
+            card.appendChild(value);
+            grid.appendChild(card);
+        });
+
+    } catch (error) {
+        if (selectedPatientId !== patientId) return;
+
+        const message = document.createElement('p');
+        message.className = 'patient-provider-message';
+        message.textContent = error.message;
+        panel.appendChild(message);
     }
 }
 // Retrieve and display one appointment using the existing protected API.
@@ -2169,7 +2874,7 @@ async function showAppointmentDetails(appointmentId) {
 
         const formatDateTime = (value) => {
             if (!value) {
-                return '—';
+                return '\u2014';
             }
 
             const parsed = new Date(value);
@@ -2185,7 +2890,7 @@ async function showAppointmentDetails(appointmentId) {
         ].filter(Boolean).join(' ') ||
             (appointment.patient_id
                 ? `Patient #${appointment.patient_id}`
-                : '—');
+                : '\u2014');
 
         const fields = [
             ['Appointment ID', appointment.appointment_id],
@@ -2196,7 +2901,7 @@ async function showAppointmentDetails(appointmentId) {
             ['Appointment Type', appointment.appointment_type],
             ['Duration', appointment.duration_minutes != null
                 ? `${appointment.duration_minutes} minutes`
-                : '—'],
+                : '\u2014'],
             ['Provider', appointment.provider_name],
             ['Status', appointment.status],
             ['Reason', appointment.reason]
@@ -2213,7 +2918,7 @@ async function showAppointmentDetails(appointmentId) {
             const fieldValue = document.createElement('strong');
             fieldValue.className = 'patient-detail-value';
             fieldValue.textContent = value == null || value === ''
-                ? '—'
+                ? '\u2014'
                 : String(value);
 
             card.appendChild(label);
@@ -2235,7 +2940,7 @@ async function showAppointmentDetails(appointmentId) {
 // Format database date values without timezone conversion.
 function formatDate(value) {
     if (!value) {
-        return '�';
+        return '\uFFFD';
     }
 
     const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -2528,16 +3233,16 @@ function renderAppointments() {
             ].filter(Boolean).join(' ') ||
                 (appointment.patient_id
                     ? `Patient #${appointment.patient_id}`
-                    : '—');
+                    : '\u2014');
 
             const values = [
                 appointment.appointment_id,
                 patientName,
-                dateTime || '—',
+                dateTime || '\u2014',
                 appointment.appointment_type,
                 appointment.duration_minutes != null
                     ? `${appointment.duration_minutes} min`
-                    : '—',
+                    : '\u2014',
                 appointment.provider_name,
                 appointment.status,
                 appointment.reason
@@ -2546,7 +3251,7 @@ function renderAppointments() {
             values.forEach((value) => {
                 const cell = document.createElement('td');
                 cell.textContent = value == null || value === ''
-                    ? '—'
+                    ? '\u2014'
                     : String(value);
                 row.appendChild(cell);
             });
@@ -2586,4 +3291,3 @@ function signOut() {
 
     window.location.reload();
 }
-
