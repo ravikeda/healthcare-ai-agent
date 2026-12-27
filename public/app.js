@@ -2670,6 +2670,79 @@ async function showPatientDetails(patientId) {
 
         editButton.hidden = !canEditPatient;
         editButton.onclick = () => showPatientEditForm(patientId, patient);
+        let inactivateButton = document.getElementById(
+            'inactivatePatientButton'
+        );
+
+        if (!inactivateButton) {
+            inactivateButton = document.createElement('button');
+            inactivateButton.type = 'button';
+            inactivateButton.id = 'inactivatePatientButton';
+            inactivateButton.className = 'secondary-button';
+            inactivateButton.textContent = 'Inactivate Patient';
+            toolbarActions.insertBefore(inactivateButton, backButton);
+        }
+
+        inactivateButton.hidden = !canEditPatient;
+        inactivateButton.disabled = false;
+        inactivateButton.onclick = async () => {
+            const patientName = [
+                patient.first_name,
+                patient.last_name
+            ].filter(Boolean).join(' ');
+
+            const confirmed = window.confirm(
+                `Inactivate ${patientName || 'this patient'} (ID: ${patientId})? ` +
+                'The patient will be moved to the inactive archive. ' +
+                'The patient record and appointment history will be preserved.'
+            );
+
+            if (!confirmed) return;
+
+            inactivateButton.disabled = true;
+            status.textContent = 'Inactivating patient...';
+
+            try {
+                const response = await fetch(
+                    `/api/patients/${encodeURIComponent(patientId)}`,
+                    {
+                        method: 'DELETE',
+                        headers: {
+                            Authorization: `Bearer ${authToken}`
+                        }
+                    }
+                );
+
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(
+                        result.message ||
+                        result.error ||
+                        'Unable to inactivate patient.'
+                    );
+                }
+
+                if (selectedPatientId !== patientId) return;
+
+                selectedPatientId = null;
+
+                await loadPatients();
+
+                if (currentUser?.role === 'admin') {
+                    await loadInactivePatients(true);
+                }
+
+                switchView('patients');
+
+                document.getElementById('patientsStatus').textContent =
+                    result.message || 'Patient inactivated successfully.';
+
+            } catch (error) {
+                status.textContent = error.message;
+                inactivateButton.disabled = false;
+            }
+        };
 
         const fields = [
             ['Patient ID', patient.patient_id],
