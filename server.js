@@ -6309,11 +6309,8 @@ app.post(
 
             const prefixInput =
                 typeof name_prefix === 'string'
-
-            //const prefixInput =
-            //    typeof name_prefix === 'string'
-            //        ? name_prefix.trim()
-            //        : '';
+                    ? name_prefix.trim().toLowerCase()
+                    : '';
 
             const prefixMap = {
                 'dr.': 'Dr.',
@@ -6477,13 +6474,10 @@ app.put(
                 });
             }
 
-            const prefixInput =
-                typeof name_prefix === 'string'
-
-            //const prefixInput =
-            //    typeof name_prefix === 'string'
-            //        ? name_prefix.trim()
-            //        : '';
+			const prefixInput =
+				typeof name_prefix === 'string'
+					? name_prefix.trim().toLowerCase()
+					: '';
 
             const prefixMap = {
                 'dr.': 'Dr.',

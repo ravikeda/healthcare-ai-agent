@@ -765,3 +765,85 @@ input:focus {
 .appointments-table tbody tr:last-child td {
     border-bottom: none;
 }
+/* Patient provider assignments */
+.patient-provider-panel {
+    margin: 24px 0;
+    padding: 20px;
+    border: 1px solid #e2e8f0;
+    border-radius: 9px;
+    background: #ffffff;
+}
+
+.patient-provider-panel h3 {
+    margin: 0 0 8px;
+    color: #1e293b;
+}
+
+.patient-provider-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+    margin-top: 18px;
+}
+
+.patient-provider-field {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.patient-provider-field {
+    color: #475569;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.patient-provider-select {
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    background: #ffffff;
+    color: #1e293b;
+    font-size: 14px;
+}
+
+.patient-provider-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 18px;
+}
+
+.patient-provider-actions .primary-button {
+    padding: 10px 16px;
+    border: none;
+    border-radius: 7px;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.patient-provider-actions .primary-button:hover {
+    background: #1d4ed8;
+}
+
+.patient-provider-actions .primary-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.patient-provider-message {
+    color: #475569;
+    font-size: 13px;
+}
+
+@media (max-width: 650px) {
+    .patient-provider-grid {
+        grid-template-columns: 1fr;
+    }
+}
