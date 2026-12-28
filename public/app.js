@@ -1392,6 +1392,7 @@ async function loadPatients() {
 
         patients = data;
         renderPatients();
+        populateAppointmentPatients();
 
         status.textContent = 'Patient records loaded successfully.';
 
