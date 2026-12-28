@@ -366,7 +366,7 @@ function showAssistantScreen() {
                 <p id="inactivePatientContact"></p>
                 <p><strong>Record status:</strong> Inactive Patient</p>
 
-                <h3>Historical Appointments</h3>
+                <h3>Appointment History &amp; Retained Upcoming</h3>
                 <p id="inactivePatientHistoryStatus" class="patients-status"
                     role="status"></p>
 
@@ -380,7 +380,7 @@ function showAssistantScreen() {
                                 <th>Provider</th>
                                 <th>Status</th>
                                 <th>Duration</th>
-                                <th>Patient Status</th>
+                                <th>Appointment Category</th>
                                 <th>Reason</th>
                             </tr>
                         </thead>
@@ -1233,7 +1233,8 @@ async function reactivateInactivePatient(patientId, patientName, button) {
 
         await Promise.all([
             loadInactivePatients(true),
-            loadPatients()
+            loadPatients(),
+            loadAppointments()
         ]);
 
         status.textContent = `${patientName} was reactivated successfully.`;
@@ -1244,6 +1245,208 @@ async function reactivateInactivePatient(patientId, patientName, button) {
         button.disabled = false;
     }
 }
+// Ask the administrator to decide what happens to every future appointment.
+function requestPatientDeactivationDecisions(patient, upcomingAppointments) {
+    return new Promise(resolve => {
+        const dialog = document.createElement('dialog');
+
+        dialog.id = 'patientDeactivationReviewDialog';
+        dialog.setAttribute('aria-labelledby', 'deactivationReviewTitle');
+        dialog.style.cssText =
+            'width:min(900px, calc(100vw - 32px));' +
+            'max-height:90vh;overflow:auto;border:1px solid #e2e8f0;' +
+            'border-radius:12px;padding:24px;color:#1e293b;' +
+            'box-shadow:0 20px 60px rgba(0,0,0,.2);';
+
+        const title = document.createElement('h2');
+        title.id = 'deactivationReviewTitle';
+        title.textContent = 'Review Future Appointments';
+        dialog.appendChild(title);
+
+        const patientName = [
+            patient.first_name,
+            patient.last_name
+        ].filter(Boolean).join(' ');
+
+        const description = document.createElement('p');
+        description.textContent =
+            `Review every future appointment for ${patientName || 'this patient'} ` +
+            'before deactivation. Choose an action for each appointment.';
+        dialog.appendChild(description);
+
+        const message = document.createElement('p');
+        message.setAttribute('role', 'status');
+        message.style.cssText = 'color:#b45309;min-height:20px;';
+        dialog.appendChild(message);
+
+        const tableWrapper = document.createElement('div');
+        tableWrapper.className = 'patients-table-wrapper';
+        tableWrapper.style.maxHeight = '48vh';
+
+        if (upcomingAppointments.length === 0) {
+            const emptyMessage = document.createElement('p');
+            emptyMessage.textContent =
+                'There are no future scheduled or confirmed appointments requiring action.';
+            tableWrapper.appendChild(emptyMessage);
+        } else {
+            const table = document.createElement('table');
+            table.className = 'patients-table';
+
+            const thead = document.createElement('thead');
+            const headerRow = document.createElement('tr');
+
+            [
+                'Date and Time',
+                'Appointment',
+                'Provider',
+                'Status',
+                'Decision'
+            ].forEach(label => {
+                const th = document.createElement('th');
+                th.textContent = label;
+                headerRow.appendChild(th);
+            });
+
+            thead.appendChild(headerRow);
+            table.appendChild(thead);
+
+            const tbody = document.createElement('tbody');
+
+            upcomingAppointments.forEach(appointment => {
+                const row = document.createElement('tr');
+
+                const date = document.createElement('td');
+                const parsedDate = new Date(appointment.appointment_date);
+                date.textContent = Number.isNaN(parsedDate.getTime())
+                    ? String(appointment.appointment_date || '')
+                    : parsedDate.toLocaleString();
+
+                const type = document.createElement('td');
+                type.textContent = appointment.appointment_type || '';
+
+                const provider = document.createElement('td');
+                provider.textContent = appointment.provider_name || '';
+
+                const currentStatus = document.createElement('td');
+                currentStatus.textContent = appointment.status || '';
+
+                const decisionCell = document.createElement('td');
+                const select = document.createElement('select');
+
+                select.dataset.appointmentId =
+                    String(appointment.appointment_id);
+                select.setAttribute(
+                    'aria-label',
+                    `Decision for appointment ${appointment.appointment_id}`
+                );
+                select.required = true;
+                select.style.minWidth = '180px';
+
+                const placeholder = document.createElement('option');
+                placeholder.value = '';
+                placeholder.textContent = 'Choose action';
+                select.appendChild(placeholder);
+
+                const cancelOption = document.createElement('option');
+                cancelOption.value = 'CANCEL';
+                cancelOption.textContent = 'Cancel appointment';
+                select.appendChild(cancelOption);
+
+                const keepOption = document.createElement('option');
+                keepOption.value = 'KEEP';
+                keepOption.textContent = 'Keep scheduled';
+                select.appendChild(keepOption);
+
+                decisionCell.appendChild(select);
+
+                [
+                    date,
+                    type,
+                    provider,
+                    currentStatus,
+                    decisionCell
+                ].forEach(cell => row.appendChild(cell));
+
+                tbody.appendChild(row);
+            });
+
+            table.appendChild(tbody);
+            tableWrapper.appendChild(table);
+        }
+
+        dialog.appendChild(tableWrapper);
+
+        const explanation = document.createElement('p');
+        explanation.textContent =
+            'Cancelled appointments remain in the patient record. ' +
+            'Appointments kept scheduled will be hidden from the regular ' +
+            'Appointments list and preserved in Inactive Patients.';
+        explanation.style.cssText = 'color:#64748b;font-size:13px;';
+        dialog.appendChild(explanation);
+
+        const footer = document.createElement('div');
+        footer.style.cssText =
+            'display:flex;justify-content:flex-end;gap:10px;' +
+            'flex-wrap:wrap;margin-top:20px;';
+
+        const cancelButton = document.createElement('button');
+        cancelButton.type = 'button';
+        cancelButton.className = 'secondary-button';
+        cancelButton.textContent = 'Go Back';
+
+        const confirmButton = document.createElement('button');
+        confirmButton.type = 'button';
+        confirmButton.className = 'login-button';
+        confirmButton.textContent = 'Confirm Deactivation';
+
+        footer.append(cancelButton, confirmButton);
+        dialog.appendChild(footer);
+
+        let settled = false;
+
+        const finish = value => {
+            if (settled) return;
+            settled = true;
+
+            if (dialog.open) dialog.close();
+            dialog.remove();
+            resolve(value);
+        };
+
+        cancelButton.addEventListener('click', () => finish(null));
+
+        dialog.addEventListener('cancel', event => {
+            event.preventDefault();
+            finish(null);
+        });
+
+        confirmButton.addEventListener('click', () => {
+            const selects = [
+                ...dialog.querySelectorAll('select[data-appointment-id]')
+            ];
+
+            const incomplete = selects.some(select => !select.value);
+
+            if (incomplete) {
+                message.textContent =
+                    'Please choose Cancel or Keep for every future appointment.';
+                return;
+            }
+
+            const actions = selects.map(select => ({
+                appointment_id: Number(select.dataset.appointmentId),
+                action: select.value
+            }));
+
+            confirmButton.disabled = true;
+            finish(actions);
+        });
+
+        document.body.appendChild(dialog);
+        dialog.showModal();
+    });
+}
+
 // Load historical appointments for one inactive patient.
 async function loadInactivePatientHistory(patientId) {
     const requestId = ++inactivePatientHistoryRequest;
@@ -1257,7 +1460,7 @@ async function loadInactivePatientHistory(patientId) {
     details.hidden = false;
     identity.textContent = 'Loading patient record...';
     contact.textContent = '';
-    status.textContent = 'Loading historical appointments...';
+    status.textContent = 'Loading appointment history...';
     body.replaceChildren();
 
     try {
@@ -1304,7 +1507,7 @@ async function loadInactivePatientHistory(patientId) {
             const row = document.createElement('tr');
             const cell = document.createElement('td');
             cell.colSpan = 8;
-            cell.textContent = 'No historical appointments found.';
+            cell.textContent = 'No appointments found for this patient.';
             row.appendChild(cell);
             body.appendChild(row);
         } else {
@@ -1322,7 +1525,7 @@ async function loadInactivePatientHistory(patientId) {
                     appointment.duration_minutes == null
                         ? ''
                         : `${appointment.duration_minutes} minutes`,
-                    'Inactive Patient',
+                    appointment.appointment_category || 'Historical',
                     appointment.reason
                 ];
 
@@ -1337,7 +1540,7 @@ async function loadInactivePatientHistory(patientId) {
         }
 
         status.textContent =
-            `Showing ${appointments.length} historical appointment(s). This record is read-only.`;
+            `Showing ${appointments.length} appointment record(s). Retained upcoming appointments, when present, remain scheduled. This record is read-only.`;
     } catch (error) {
         if (requestId !== inactivePatientHistoryRequest) return;
 
@@ -2761,36 +2964,64 @@ async function showPatientDetails(patientId) {
         inactivateButton.hidden = !canEditPatient;
         inactivateButton.disabled = false;
         inactivateButton.onclick = async () => {
-            const patientName = [
-                patient.first_name,
-                patient.last_name
-            ].filter(Boolean).join(' ');
-
-            const confirmed = window.confirm(
-                `Inactivate ${patientName || 'this patient'} (ID: ${patientId})? ` +
-                'The patient will be moved to the inactive archive. ' +
-                'The patient record and appointment history will be preserved.'
-            );
-
-            if (!confirmed) return;
-
             inactivateButton.disabled = true;
-            status.textContent = 'Inactivating patient...';
+            status.textContent = 'Reviewing future appointments...';
 
             try {
-                const response = await fetch(
-                    `/api/patients/${encodeURIComponent(patientId)}`,
+                const reviewResponse = await fetch(
+                    `/api/patients/${encodeURIComponent(patientId)}/deactivation-review`,
                     {
-                        method: 'DELETE',
                         headers: {
                             Authorization: `Bearer ${authToken}`
                         }
                     }
                 );
 
+                const reviewData = await reviewResponse.json();
+
+                if (!reviewResponse.ok || !reviewData.success) {
+                    throw new Error(
+                        reviewData.message ||
+                        'Unable to review future appointments.'
+                    );
+                }
+
+                const upcomingAppointments =
+                    Array.isArray(reviewData.appointments)
+                        ? reviewData.appointments
+                        : [];
+
+                const appointmentActions =
+                    await requestPatientDeactivationDecisions(
+                        reviewData.patient,
+                        upcomingAppointments
+                    );
+
+                if (appointmentActions === null) {
+                    status.textContent =
+                        'Patient deactivation cancelled. No changes were made.';
+                    return;
+                }
+
+                status.textContent = 'Saving appointment decisions and inactivating patient...';
+
+                const response = await fetch(
+                    `/api/patients/${encodeURIComponent(patientId)}`,
+                    {
+                        method: 'DELETE',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${authToken}`
+                        },
+                        body: JSON.stringify({
+                            appointment_actions: appointmentActions
+                        })
+                    }
+                );
+
                 const result = await response.json();
 
-                if (!response.ok) {
+                if (!response.ok || result.success === false) {
                     throw new Error(
                         result.message ||
                         result.error ||
@@ -2803,18 +3034,37 @@ async function showPatientDetails(patientId) {
                 selectedPatientId = null;
 
                 await loadPatients();
+                await loadAppointments();
 
                 if (currentUser?.role === 'admin') {
                     await loadInactivePatients(true);
                 }
 
+                const summary = [];
+
+                if (result.cancelled_appointments > 0) {
+                    summary.push(
+                        `${result.cancelled_appointments} appointment(s) cancelled`
+                    );
+                }
+
+                if (result.retained_appointments > 0) {
+                    summary.push(
+                        `${result.retained_appointments} appointment(s) retained`
+                    );
+                }
+
                 switchView('patients');
 
-                document.getElementById('patientsStatus').textContent =
-                    result.message || 'Patient inactivated successfully.';
+                document.getElementById('patientsStatus').textContent = [
+                    result.message || 'Patient inactivated successfully.',
+                    ...summary
+                ].join(' ');
 
             } catch (error) {
+                console.error('Patient deactivation error:', error);
                 status.textContent = error.message;
+            } finally {
                 inactivateButton.disabled = false;
             }
         };

@@ -525,7 +525,14 @@ async function createAppointmentRecord({
         }
 
         const result = await pool.query(
-            `INSERT INTO appointments
+            `WITH active_patient AS MATERIALIZED (
+                 SELECT patient_id
+                 FROM patients
+                 WHERE patient_id = $1
+                   AND is_active = TRUE
+                 FOR UPDATE
+             )
+             INSERT INTO appointments
                 (
                     patient_id,
                     appointment_date,
@@ -545,9 +552,7 @@ async function createAppointmentRecord({
                     $6,
                     $7,
                     $8
-             FROM patients
-             WHERE patient_id = $1
-             AND is_active = TRUE
+             FROM active_patient
              RETURNING *`,
             [
                 patientId,
@@ -7269,62 +7274,263 @@ app.put(
 
 
 
-// Soft delete patient
-app.delete(
-    '/api/patients/:id',
-
+// Review future appointments before deactivating a patient.
+app.get(
+    '/api/patients/:id/deactivation-review',
     authenticateToken,
     authorizeRoles('admin', 'doctor', 'nurse'),
-
-    [
-        param('id')
-            .isInt({ min: 1 })
-            .withMessage('Valid patient ID is required')
-    ],
-
-    validateRequest,
-
     async (req, res) => {
         try {
-			
-            if (!(await hasPatientAccess(req.user, req.params.id))) {
+            const patientId = Number(req.params.id);
+
+            if (!Number.isSafeInteger(patientId) || patientId < 1) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Valid patient ID is required'
+                });
+            }
+
+            if (!(await hasPatientAccess(req.user, patientId))) {
                 return res.status(404).json({
                     success: false,
                     message: 'Patient not found'
                 });
             }
-			
-            const result = await pool.query(
-                `UPDATE patients
-                 SET is_active = FALSE
+
+            const patientResult = await pool.query(
+                `SELECT patient_id, first_name, last_name
+                 FROM patients
                  WHERE patient_id = $1
-                 AND is_active = TRUE
-                 RETURNING *`,
-                [req.params.id]
+                   AND is_active = TRUE`,
+                [patientId]
             );
 
-            if (result.rows.length === 0) {
+            if (patientResult.rows.length === 0) {
                 return res.status(404).json({
+                    success: false,
                     message: 'Active patient not found'
                 });
             }
 
+            const appointmentsResult = await pool.query(
+                `SELECT
+                    appointment_id,
+                    TO_CHAR(
+                        appointment_date,
+                        'YYYY-MM-DD"T"HH24:MI:SS'
+                    ) AS appointment_date,
+                    appointment_type,
+                    provider_name,
+                    status
+                 FROM appointments
+                 WHERE patient_id = $1
+                   AND appointment_date > (CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York')
+                   AND status IN ('SCHEDULED', 'CONFIRMED')
+                 ORDER BY appointment_date ASC, appointment_id ASC`,
+                [patientId]
+            );
+
             res.json({
-                message: 'Patient deactivated successfully',
-                patient: result.rows[0]
+                success: true,
+                patient: patientResult.rows[0],
+                appointments: appointmentsResult.rows
             });
-
         } catch (error) {
-            console.error('Patient deactivation error:', error);
-
+            console.error('Patient deactivation review error:', error);
             res.status(500).json({
-                error: 'Patient deactivation failed'
+                success: false,
+                message: 'Unable to review future appointments'
             });
         }
     }
 );
 
 
+// Soft delete patient after every future appointment has been reviewed.
+app.delete(
+    '/api/patients/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    [
+        param('id')
+            .isInt({ min: 1 })
+            .withMessage('Valid patient ID is required')
+    ],
+    validateRequest,
+    async (req, res) => {
+        const patientId = Number(req.params.id);
+
+        if (!Number.isSafeInteger(patientId) || patientId < 1) {
+            return res.status(400).json({
+                success: false,
+                message: 'Valid patient ID is required'
+            });
+        }
+
+        if (!(await hasPatientAccess(req.user, patientId))) {
+            return res.status(404).json({
+                success: false,
+                message: 'Patient not found'
+            });
+        }
+
+        const appointmentActions = req.body?.appointment_actions;
+
+        if (!Array.isArray(appointmentActions)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Future appointment decisions are required'
+            });
+        }
+
+        const client = await pool.connect();
+        let transactionStarted = false;
+
+        try {
+            await client.query('BEGIN');
+            transactionStarted = true;
+
+            const patientResult = await client.query(
+                `SELECT patient_id
+                 FROM patients
+                 WHERE patient_id = $1
+                   AND is_active = TRUE
+                 FOR UPDATE`,
+                [patientId]
+            );
+
+            if (patientResult.rows.length === 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
+                return res.status(404).json({
+                    success: false,
+                    message: 'Active patient not found'
+                });
+            }
+
+            const upcomingResult = await client.query(
+                `SELECT appointment_id
+                 FROM appointments
+                 WHERE patient_id = $1
+                   AND appointment_date > (CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York')
+                   AND status IN ('SCHEDULED', 'CONFIRMED')
+                 ORDER BY appointment_date ASC, appointment_id ASC
+                 FOR UPDATE`,
+                [patientId]
+            );
+
+            const actionsById = new Map();
+
+            for (const item of appointmentActions) {
+                const appointmentId = Number(item?.appointment_id);
+                const action = String(item?.action || '').toUpperCase();
+
+                if (
+                    !Number.isSafeInteger(appointmentId) ||
+                    appointmentId < 1 ||
+                    !['CANCEL', 'KEEP'].includes(action) ||
+                    actionsById.has(appointmentId)
+                ) {
+                    await client.query('ROLLBACK');
+                    transactionStarted = false;
+
+                    return res.status(400).json({
+                        success: false,
+                        message: 'One or more future appointment decisions are invalid'
+                    });
+                }
+
+                actionsById.set(appointmentId, action);
+            }
+
+            const currentUpcomingIds = upcomingResult.rows.map(
+                row => Number(row.appointment_id)
+            );
+
+            const decisionsMatch =
+                actionsById.size === currentUpcomingIds.length &&
+                currentUpcomingIds.every(id => actionsById.has(id));
+
+            if (!decisionsMatch) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
+                return res.status(409).json({
+                    success: false,
+                    message: 'Future appointments have changed. Refresh the review and try again.'
+                });
+            }
+
+            let cancelledCount = 0;
+            let retainedCount = 0;
+
+            for (const appointmentId of currentUpcomingIds) {
+                const action = actionsById.get(appointmentId);
+
+                if (action === 'CANCEL') {
+                    const updateResult = await client.query(
+                        `UPDATE appointments
+                         SET status = 'CANCELLED'
+                         WHERE appointment_id = $1
+                           AND patient_id = $2
+                           AND status IN ('SCHEDULED', 'CONFIRMED')
+                         RETURNING appointment_id`,
+                        [appointmentId, patientId]
+                    );
+
+                    if (updateResult.rows.length !== 1) {
+                        throw new Error(
+                            `Unable to cancel appointment ${appointmentId}`
+                        );
+                    }
+
+                    cancelledCount++;
+                } else {
+                    retainedCount++;
+                }
+            }
+
+            const deactivateResult = await client.query(
+                `UPDATE patients
+                 SET is_active = FALSE
+                 WHERE patient_id = $1
+                   AND is_active = TRUE
+                 RETURNING patient_id, first_name, last_name`,
+                [patientId]
+            );
+
+            if (deactivateResult.rows.length !== 1) {
+                throw new Error('Patient could not be deactivated');
+            }
+
+            await client.query('COMMIT');
+            transactionStarted = false;
+
+            res.json({
+                success: true,
+                message: 'Patient deactivated successfully',
+                patient: deactivateResult.rows[0],
+                cancelled_appointments: cancelledCount,
+                retained_appointments: retainedCount
+            });
+        } catch (error) {
+            if (transactionStarted) {
+                await client.query('ROLLBACK').catch(() => {});
+                transactionStarted = false;
+            }
+
+            console.error('Patient deactivation error:', error);
+
+            res.status(500).json({
+                success: false,
+                message: 'Patient deactivation failed. No partial changes were saved.'
+            });
+        } finally {
+            client.release();
+        }
+    }
+);
 
 app.post(
     '/api/admin/inactive-patients/:id/reactivate',
@@ -7448,17 +7654,27 @@ app.get(
             const appointmentsResult = await pool.query(
                 `SELECT
                     a.appointment_id,
-                    a.appointment_date,
+                    TO_CHAR(a.appointment_date, 'YYYY-MM-DD"T"HH24:MI:SS') AS appointment_date,
                     a.appointment_type,
                     a.provider_name,
                     a.status,
                     a.reason,
                     a.duration_minutes,
-                    a.appointment_end
+                    a.appointment_end,
+                    CASE
+                        WHEN a.appointment_date >
+                             (CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York')
+                         AND a.status IN ('SCHEDULED', 'CONFIRMED')
+                            THEN 'Retained Upcoming'
+                        WHEN a.appointment_date >
+                             (CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York')
+                            THEN 'Future - ' || COALESCE(a.status, 'UNKNOWN')
+                        ELSE 'Historical'
+                    END AS appointment_category
                  FROM appointments a
                  WHERE a.patient_id = $1
                  ORDER BY a.appointment_date DESC
-                 LIMIT 100`,
+                 `,
                 [patientId]
             );
 
