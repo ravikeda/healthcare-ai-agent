@@ -7615,6 +7615,19 @@ app.delete(
                 throw new Error('Patient could not be deactivated');
             }
 
+            await recordActivityAudit({
+                actor: req.user,
+                actionType: 'PATIENT_INACTIVATED',
+                entityType: 'patient',
+                entityId: deactivateResult.rows[0].patient_id,
+                patientId: deactivateResult.rows[0].patient_id,
+                summary: 'Patient record inactivated',
+                details: {
+                    cancelledAppointments: cancelledCount,
+                    retainedAppointments: retainedCount
+                }
+            }, client);
+
             await client.query('COMMIT');
             transactionStarted = false;
 
@@ -7654,8 +7667,15 @@ app.post(
     ],
     validateRequest,
     async (req, res) => {
+        let client;
+        let transactionStarted = false;
+
         try {
-            const result = await pool.query(
+            client = await pool.connect();
+            await client.query('BEGIN');
+            transactionStarted = true;
+
+            const result = await client.query(
                 `UPDATE patients
                  SET is_active = TRUE
                  WHERE patient_id = $1
@@ -7665,23 +7685,53 @@ app.post(
             );
 
             if (result.rows.length === 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
                 return res.status(404).json({
                     success: false,
                     message: 'Inactive patient not found'
                 });
             }
 
+            const patient = result.rows[0];
+
+            await recordActivityAudit({
+                actor: req.user,
+                actionType: 'PATIENT_REACTIVATED',
+                entityType: 'patient',
+                entityId: patient.patient_id,
+                patientId: patient.patient_id,
+                summary: 'Patient record reactivated',
+                details: {
+                    source: 'inactive_patient_reactivation'
+                }
+            }, client);
+
+            await client.query('COMMIT');
+            transactionStarted = false;
+
             res.json({
                 success: true,
                 message: 'Patient reactivated successfully',
-                patient: result.rows[0]
+                patient
             });
         } catch (error) {
+            if (transactionStarted) {
+                await client.query('ROLLBACK').catch(() => {});
+                transactionStarted = false;
+            }
+
             console.error('Patient reactivation error:', error);
+
             res.status(500).json({
                 success: false,
                 message: 'Patient reactivation failed'
             });
+        } finally {
+            if (client) {
+                client.release();
+            }
         }
     }
 );
