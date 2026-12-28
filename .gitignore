@@ -12,6 +12,7 @@ logs/
 *.dump
 *.sql
 !migrations/20261225_provider_relationship_redesign.sql
+!migrations/20261227_activity_audit.sql
 *.log
 
 db_etc.txt

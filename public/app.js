@@ -5,6 +5,12 @@ const passwordInput = document.getElementById('password');
 const togglePassword = document.getElementById('togglePassword');
 
 // Authentication and conversation data stay in browser memory.
+let activityAuditEntries = [];
+let activityAuditOffset = 0;
+let activityAuditLimit = 20;
+let activityAuditTotal = 0;
+let activityAuditLoaded = false;
+let isLoadingActivityAudit = false;
 let authToken = null;
 let currentUser = null;
 let conversationId = null;
@@ -138,7 +144,12 @@ function showAssistantScreen() {
                     Inactive Patients
                 </button>
             ` : ''}
-        </nav>
+                    ${currentUser.role === 'admin' ? `
+                <button type="button" id="activityAuditTab" class="nav-tab">
+                    Activity History
+                </button>
+            ` : ''}
+</nav>
 
         <section id="assistantView" class="app-view">
             <section class="assistant-chat-panel">
@@ -665,7 +676,78 @@ function showAssistantScreen() {
             </section>
         </section>
 
-        <section id="appointmentDetailsView" class="app-view" hidden>
+        <section id="activityAuditView" class="app-view" hidden>
+    <div class="patients-toolbar">
+        <div>
+            <h2>Activity History</h2>
+            <p>Review administrative changes recorded by the system.</p>
+        </div>
+        <div class="patients-toolbar-actions">
+            <button type="button" id="refreshActivityAuditButton"
+                class="secondary-button">Refresh</button>
+        </div>
+    </div>
+
+    <div class="activity-audit-filters">
+        <label>
+            Action
+            <select id="activityAuditAction">
+                <option value="">All recorded actions</option>
+                <option value="PATIENT_CREATED">Patient created</option>
+                <option value="PATIENT_UPDATED">Patient updated</option>
+            </select>
+        </label>
+        <label>
+            From
+            <input type="date" id="activityAuditFromDate">
+        </label>
+        <label>
+            To
+            <input type="date" id="activityAuditToDate">
+        </label>
+        <div class="activity-audit-filter-actions">
+            <button type="button" id="applyActivityAuditFilters"
+                class="login-button">Apply Filters</button>
+            <button type="button" id="clearActivityAuditFilters"
+                class="secondary-button">Clear</button>
+        </div>
+    </div>
+
+    <p id="activityAuditStatus" class="patients-status" role="status"
+        aria-live="polite">Activity history has not been loaded yet.</p>
+
+    <div class="patients-table-wrapper">
+        <table class="patients-table activity-audit-table">
+            <thead>
+                <tr>
+                    <th>Date / Time</th>
+                    <th>Actor</th>
+                    <th>Role</th>
+                    <th>Action</th>
+                    <th>Entity</th>
+                    <th>Entity ID</th>
+                    <th>Patient ID</th>
+                    <th>Appointment ID</th>
+                    <th>Summary</th>
+                </tr>
+            </thead>
+            <tbody id="activityAuditTableBody">
+                <tr><td colspan="9">Select Activity History to load records.</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="activity-audit-pagination">
+        <span id="activityAuditPageInfo">No records loaded</span>
+        <div>
+            <button type="button" id="activityAuditPrevious"
+                class="secondary-button" disabled>Previous</button>
+            <button type="button" id="activityAuditNext"
+                class="secondary-button" disabled>Next</button>
+        </div>
+    </div>
+</section>
+<section id="appointmentDetailsView" class="app-view" hidden>
             <div class="patients-toolbar">
                 <div>
                     <h2>Appointment Details</h2>
@@ -732,6 +814,47 @@ function showAssistantScreen() {
             .addEventListener('input', renderInactivePatients);
     }
 
+    const activityAuditTab = document.getElementById('activityAuditTab');
+
+    if (activityAuditTab && currentUser?.role === 'admin') {
+        activityAuditTab.addEventListener('click', () => {
+            switchView('activityAudit');
+        });
+
+        document.getElementById('refreshActivityAuditButton')
+            .addEventListener('click', () => loadActivityAudit());
+
+        document.getElementById('applyActivityAuditFilters')
+            .addEventListener('click', () => {
+                activityAuditOffset = 0;
+                loadActivityAudit();
+            });
+
+        document.getElementById('clearActivityAuditFilters')
+            .addEventListener('click', () => {
+                document.getElementById('activityAuditAction').value = '';
+                document.getElementById('activityAuditFromDate').value = '';
+                document.getElementById('activityAuditToDate').value = '';
+                activityAuditOffset = 0;
+                loadActivityAudit();
+            });
+
+        document.getElementById('activityAuditPrevious')
+            .addEventListener('click', () => {
+                if (activityAuditOffset >= activityAuditLimit) {
+                    activityAuditOffset -= activityAuditLimit;
+                    loadActivityAudit();
+                }
+            });
+
+        document.getElementById('activityAuditNext')
+            .addEventListener('click', () => {
+                if (activityAuditOffset + activityAuditLimit < activityAuditTotal) {
+                    activityAuditOffset += activityAuditLimit;
+                    loadActivityAudit();
+                }
+            });
+    }
     const masterDataTab = document.getElementById('masterDataTab');
 
     if (masterDataTab && currentUser?.role === 'admin') {
@@ -892,6 +1015,7 @@ function switchView(view) {
     const inactivePatientsView =
         document.getElementById('inactivePatientsView');
     const masterDataView = document.getElementById('masterDataView');
+    const activityAuditView = document.getElementById('activityAuditView');
     const patientDetailsView = document.getElementById('patientDetailsView');
     const appointmentDetailsView = document.getElementById('appointmentDetailsView');
 
@@ -909,6 +1033,9 @@ function switchView(view) {
         inactivePatientsView.hidden = view !== 'inactivePatients';
     }
     masterDataView.hidden = view !== 'masterData';
+    if (activityAuditView) {
+        activityAuditView.hidden = view !== 'activityAudit';
+    }
     patientDetailsView.hidden = view !== 'details';
     appointmentDetailsView.hidden = view !== 'appointmentDetails';
 
@@ -935,6 +1062,11 @@ function switchView(view) {
         masterDataTab.classList.toggle('active', view === 'masterData');
     }
 
+    const activityAuditNavTab = document.getElementById('activityAuditTab');
+    if (activityAuditNavTab) {
+        activityAuditNavTab.classList.toggle('active', view === 'activityAudit');
+    }
+
     if (view === 'patients' && patients.length === 0) {
         loadPatients();
     }
@@ -953,6 +1085,12 @@ function switchView(view) {
     if (view === 'inactivePatients' && currentUser?.role === 'admin') {
         if (!inactivePatientsLoaded) {
             loadInactivePatients();
+        }
+    }
+
+    if (view === 'activityAudit' && currentUser?.role === 'admin') {
+        if (!activityAuditLoaded) {
+            loadActivityAudit();
         }
     }
 }
@@ -1107,6 +1245,111 @@ async function loadInactivePatients(force = false) {
     }
 }
 
+// Load the admin-only Activity History page.
+async function loadActivityAudit() {
+    if (currentUser?.role !== 'admin' || !authToken || isLoadingActivityAudit) {
+        return;
+    }
+
+    const status = document.getElementById('activityAuditStatus');
+    const body = document.getElementById('activityAuditTableBody');
+    const pageInfo = document.getElementById('activityAuditPageInfo');
+    const previousButton = document.getElementById('activityAuditPrevious');
+    const nextButton = document.getElementById('activityAuditNext');
+
+    if (!status || !body || !pageInfo || !previousButton || !nextButton) {
+        return;
+    }
+
+    isLoadingActivityAudit = true;
+    status.textContent = 'Loading activity history...';
+    previousButton.disabled = true;
+    nextButton.disabled = true;
+
+    try {
+        const params = new URLSearchParams({
+            limit: String(activityAuditLimit),
+            offset: String(activityAuditOffset)
+        });
+
+        const action = document.getElementById('activityAuditAction').value;
+        const fromDate = document.getElementById('activityAuditFromDate').value;
+        const toDate = document.getElementById('activityAuditToDate').value;
+
+        if (action) params.set('action_type', action);
+        if (fromDate) params.set('from_date', fromDate);
+        if (toDate) params.set('to_date', toDate);
+
+        const response = await fetch(
+            `/api/admin/activity-audit?${params.toString()}`,
+            {
+                headers: { Authorization: `Bearer ${authToken}` }
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Unable to load activity history.');
+        }
+
+        activityAuditEntries = Array.isArray(data.entries) ? data.entries : [];
+        activityAuditTotal = Number(data.pagination?.total || 0);
+        activityAuditLoaded = true;
+
+        if (activityAuditEntries.length === 0) {
+            body.innerHTML =
+                '<tr><td colspan="9">No activity records match these filters.</td></tr>';
+        } else {
+            body.innerHTML = activityAuditEntries.map(entry => {
+                const parsedDate = new Date(entry.created_at);
+                const dateText = Number.isNaN(parsedDate.getTime())
+                    ? String(entry.created_at ?? '')
+                    : parsedDate.toLocaleString();
+
+                return `
+                    <tr>
+                        <td>${escapeHTML(dateText)}</td>
+                        <td>${escapeHTML(entry.actor_name)}</td>
+                        <td>${escapeHTML(entry.actor_role)}</td>
+                        <td>${escapeHTML(entry.action_type)}</td>
+                        <td>${escapeHTML(entry.entity_type)}</td>
+                        <td>${escapeHTML(entry.entity_id ?? '—')}</td>
+                        <td>${escapeHTML(entry.patient_id ?? '—')}</td>
+                        <td>${escapeHTML(entry.appointment_id ?? '—')}</td>
+                        <td>${escapeHTML(entry.summary)}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        const firstRecord = activityAuditTotal === 0
+            ? 0
+            : activityAuditOffset + 1;
+        const lastRecord = activityAuditOffset + activityAuditEntries.length;
+
+        pageInfo.textContent =
+            `Showing ${firstRecord}–${lastRecord} of ${activityAuditTotal}`;
+
+        status.textContent = activityAuditTotal
+            ? `Loaded ${activityAuditEntries.length} record(s) on this page.`
+            : 'No activity records found.';
+
+        previousButton.disabled = activityAuditOffset === 0;
+        nextButton.disabled =
+            activityAuditOffset + activityAuditLimit >= activityAuditTotal;
+
+    } catch (error) {
+        console.error('Activity history loading error:', error);
+        status.textContent = error.message || 'Unable to load activity history.';
+        body.innerHTML =
+            '<tr><td colspan="9">Unable to load activity history.</td></tr>';
+        pageInfo.textContent = 'Unable to load records';
+        activityAuditLoaded = false;
+    } finally {
+        isLoadingActivityAudit = false;
+    }
+}
 // Render the archive list using the current search text.
 function renderInactivePatients() {
     const body = document.getElementById('inactivePatientsTableBody');

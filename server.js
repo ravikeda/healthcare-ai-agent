@@ -267,6 +267,65 @@ const pool = new Pool({
 
 
 // ==========================================
+// ==========================================
+// GENERAL ACTIVITY AUDIT WRITER
+// Separate from AI conversation request auditing.
+// Pass a transaction client when the audit must be atomic.
+// ==========================================
+
+async function recordActivityAudit({
+    actor,
+    actionType,
+    entityType,
+    entityId = null,
+    patientId = null,
+    appointmentId = null,
+    summary,
+    details = {}
+}, db = pool) {
+    if (
+        !actor ||
+        !Number.isSafeInteger(Number(actor.user_id)) ||
+        !actor.role ||
+        !actionType ||
+        !entityType ||
+        !summary
+    ) {
+        throw new Error('Valid actor and activity audit fields are required.');
+    }
+
+    const safeDetails =
+        details && typeof details === 'object' && !Array.isArray(details)
+            ? details
+            : {};
+
+    await db.query(
+        `INSERT INTO activity_audit_logs (
+            actor_user_id,
+            actor_role,
+            action_type,
+            entity_type,
+            entity_id,
+            patient_id,
+            appointment_id,
+            summary,
+            details
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+        [
+            Number(actor.user_id),
+            String(actor.role).slice(0, 32),
+            String(actionType).slice(0, 64),
+            String(entityType).slice(0, 32),
+            entityId === null ? null : Number(entityId),
+            patientId === null ? null : Number(patientId),
+            appointmentId === null ? null : Number(appointmentId),
+            String(summary).slice(0, 200),
+            JSON.stringify(safeDetails)
+        ]
+    );
+}
+
 // AI CONVERSATION HISTORY AUTOMATIC CLEANUP
 // ==========================================
 
@@ -4184,7 +4243,7 @@ app.post(
 			// ==========================================
 
 			const patientInfoMatch = message.match(
-				/^\s*(?:what\s+is|tell\s+me|show)\s+([A-Za-z][A-Za-z'-]*\s+[A-Za-z][A-Za-z'-]*)['’]s\s+(date of birth|dob|gender|email|phone number|phone|contact information|contact details)\s*[?.!]*$/i
+				/^\s*(?:what\s+is|tell\s+me|show)\s+([A-Za-z][A-Za-z'-]*\s+[A-Za-z][A-Za-z'-]*)['\u2019]s\s+(date of birth|dob|gender|email|phone number|phone|contact information|contact details)\s*[?.!]*$/i
 			);
 
 			//if (patientInfoMatch) {
@@ -7110,6 +7169,18 @@ app.post(
                 );
             }
 
+            await recordActivityAudit({
+                actor: req.user,
+                actionType: 'PATIENT_CREATED',
+                entityType: 'patient',
+                entityId: newPatient.patient_id,
+                patientId: newPatient.patient_id,
+                summary: 'Patient record created',
+                details: {
+                    source: 'patient_registration'
+                }
+            }, client);
+
             await client.query('COMMIT');
             transactionStarted = false;
 
@@ -7159,10 +7230,8 @@ app.post(
 // Update patient
 app.put(
     '/api/patients/:id',
-	
-	authenticateToken,
+    authenticateToken,
     authorizeRoles('admin', 'doctor', 'nurse'),
-	
     [
         param('id')
             .isInt({ min: 1 })
@@ -7199,17 +7268,17 @@ app.put(
     ],
     validateRequest,
     async (req, res) => {
+        let client;
+        let transactionStarted = false;
+
         try {
-			
-			
             if (!(await hasPatientAccess(req.user, req.params.id))) {
                 return res.status(404).json({
                     success: false,
                     message: 'Patient not found'
                 });
             }
-			
-			
+
             const {
                 first_name,
                 last_name,
@@ -7219,7 +7288,11 @@ app.put(
                 phone
             } = req.body;
 
-            const result = await pool.query(
+            client = await pool.connect();
+            await client.query('BEGIN');
+            transactionStarted = true;
+
+            const result = await client.query(
                 `UPDATE patients
                  SET first_name = $1,
                      last_name = $2,
@@ -7228,7 +7301,7 @@ app.put(
                      email = $5,
                      phone = $6
                  WHERE patient_id = $7
-				 AND is_active = TRUE
+                   AND is_active = TRUE
                  RETURNING *`,
                 [
                     first_name,
@@ -7242,11 +7315,36 @@ app.put(
             );
 
             if (result.rows.length === 0) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+
                 return res.status(404).json({
                     success: false,
                     message: 'Patient not found'
                 });
             }
+
+            await recordActivityAudit({
+                actor: req.user,
+                actionType: 'PATIENT_UPDATED',
+                entityType: 'patient',
+                entityId: Number(req.params.id),
+                patientId: Number(req.params.id),
+                summary: 'Patient record updated',
+                details: {
+                    updated_fields: [
+                        'first_name',
+                        'last_name',
+                        'date_of_birth',
+                        'gender',
+                        'email',
+                        'phone'
+                    ]
+                }
+            }, client);
+
+            await client.query('COMMIT');
+            transactionStarted = false;
 
             res.json({
                 success: true,
@@ -7255,6 +7353,14 @@ app.put(
             });
 
         } catch (error) {
+            if (client && transactionStarted) {
+                try {
+                    await client.query('ROLLBACK');
+                } catch (rollbackError) {
+                    console.error('Patient update rollback error:', rollbackError);
+                }
+            }
+
             console.error('Patient update error:', error);
 
             if (error.code === '23505') {
@@ -7268,6 +7374,11 @@ app.put(
                 success: false,
                 message: 'Patient update failed'
             });
+
+        } finally {
+            if (client) {
+                client.release();
+            }
         }
     }
 );
@@ -7577,6 +7688,151 @@ app.post(
 
 
 // ======================================
+// ======================================
+// Admin - Activity Audit History
+// ======================================
+
+app.get(
+    '/api/admin/activity-audit',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const limitValue = Number(req.query.limit ?? 50);
+            const offsetValue = Number(req.query.offset ?? 0);
+
+            if (
+                !Number.isSafeInteger(limitValue) ||
+                limitValue < 1 ||
+                limitValue > 100 ||
+                !Number.isSafeInteger(offsetValue) ||
+                offsetValue < 0
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid pagination values.'
+                });
+            }
+
+            const actionType =
+                typeof req.query.action_type === 'string'
+                    ? req.query.action_type.trim()
+                    : '';
+
+            if (actionType.length > 64) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Action filter is too long.'
+                });
+            }
+
+            const validDate = value => {
+                if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                    return false;
+                }
+
+                const parsed = new Date(`${value}T00:00:00.000Z`);
+                return !Number.isNaN(parsed.getTime()) &&
+                    parsed.toISOString().slice(0, 10) === value;
+            };
+
+            const fromDate = req.query.from_date || '';
+            const toDate = req.query.to_date || '';
+
+            if (
+                (fromDate && !validDate(fromDate)) ||
+                (toDate && !validDate(toDate))
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Dates must use the YYYY-MM-DD format.'
+                });
+            }
+
+            if (fromDate && toDate && fromDate > toDate) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Start date cannot be after end date.'
+                });
+            }
+
+            const conditions = [];
+            const values = [];
+
+            if (actionType) {
+                values.push(actionType);
+                conditions.push(`a.action_type = $${values.length}`);
+            }
+
+            if (fromDate) {
+                values.push(fromDate);
+                conditions.push(`a.created_at >= $${values.length}::date`);
+            }
+
+            if (toDate) {
+                values.push(toDate);
+                conditions.push(
+                    `a.created_at < ($${values.length}::date + INTERVAL '1 day')`
+                );
+            }
+
+            const whereClause = conditions.length
+                ? `WHERE ${conditions.join(' AND ')}`
+                : '';
+
+            const countResult = await pool.query(
+                `SELECT COUNT(*)::int AS total
+                 FROM activity_audit_logs a
+                 ${whereClause}`,
+                values
+            );
+
+            const pageValues = [...values, limitValue, offsetValue];
+
+            const result = await pool.query(
+                `SELECT
+                    a.audit_id,
+                    a.actor_user_id,
+                    COALESCE(u.full_name, 'User #' || a.actor_user_id::text, 'System') AS actor_name,
+                    a.actor_role,
+                    a.action_type,
+                    a.entity_type,
+                    a.entity_id,
+                    a.patient_id,
+                    a.appointment_id,
+                    a.summary,
+                    a.details,
+                    a.created_at
+                 FROM activity_audit_logs a
+                 LEFT JOIN app_users u
+                    ON u.user_id = a.actor_user_id
+                 ${whereClause}
+                 ORDER BY a.created_at DESC, a.audit_id DESC
+                 LIMIT $${pageValues.length - 1}
+                 OFFSET $${pageValues.length}`,
+                pageValues
+            );
+
+            return res.json({
+                success: true,
+                entries: result.rows,
+                pagination: {
+                    total: countResult.rows[0].total,
+                    limit: limitValue,
+                    offset: offsetValue
+                }
+            });
+        } catch (error) {
+            console.error('Activity audit history error:', error);
+
+            return res.status(500).json({
+                success: false,
+                message: 'Unable to load activity audit history.'
+            });
+        }
+    }
+);
+
 // Admin - Inactive Patient Archive
 // ======================================
 
