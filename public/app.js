@@ -141,23 +141,24 @@ function showAssistantScreen() {
         </nav>
 
         <section id="assistantView" class="app-view">
-            <div class="chat-toolbar">
-                <div>
-                    <h2>AI Assistant</h2>
-                    <p>Ask questions about patients and appointments.</p>
+            <section class="assistant-chat-panel">
+                <div class="chat-toolbar">
+                    <div>
+                        <h2>AI Assistant</h2>
+                    </div>
+
+                    <button type="button" id="newConversationButton"
+                        class="secondary-button">
+                        + New Conversation
+                    </button>
                 </div>
 
-                <button type="button" id="newConversationButton"
-                    class="secondary-button">
-                    + New Conversation
-                </button>
-            </div>
-
-            <section id="chatMessages" class="chat-messages" aria-live="polite">
-                <div class="chat-welcome">
-                    <h3>How can I help?</h3>
-                    <p>Send a message to begin. You can ask follow-up questions in the same conversation.</p>
-                </div>
+                <section id="chatMessages" class="chat-messages" aria-live="polite">
+                    <div class="chat-welcome">
+                        <h3>How can I help?</h3>
+                        <p>Ask about patients, appointments, and other healthcare information.</p>
+                    </div>
+                </section>
             </section>
 
             <form id="chatForm" class="chat-form">
@@ -268,55 +269,60 @@ function showAssistantScreen() {
                 </form>
             </section>
 
-            <div class="patients-summary">
-                <div>
-                    <span class="summary-label">Patients available</span>
-                    <strong id="patientCount">0</strong>
+            <section class="patients-directory-panel">
+                <div class="patients-directory-heading">
+                    <div class="patients-directory-title-group">
+                        <h3>Patient Directory</h3>
+                        <div class="patients-directory-meta">
+                            <span class="summary-label">Patients available</span>
+                            <strong id="patientCount">0</strong>
+                        </div>
+                    </div>
+
+                    <div class="patient-search">
+                        <label for="patientSearch">Search patients</label>
+                        <input
+                            type="search"
+                            id="patientSearch"
+                            placeholder="Search by name, ID, email, or phone..."
+                        >
+                    </div>
                 </div>
-            </div>
 
-            <div class="patient-search">
-                <label for="patientSearch">Search patients</label>
-                <input
-                    type="search"
-                    id="patientSearch"
-                    placeholder="Search by name, ID, email, or phone..."
-                >
-            </div>
+                <p id="patientsStatus" class="patients-status" role="status">
+                    Select Patients to load records.
+                </p>
 
-            <p id="patientsStatus" class="patients-status" role="status">
-                Select Patients to load records.
-            </p>
+                <div class="patients-table-wrapper">
+                    <table class="patients-table">
+                        <thead>
+                            <tr>
+                                <th>Patient ID</th>
+                                <th>First Name</th>
+                                <th>Last Name</th>
+                                <th>Date of Birth</th>
+                                <th>Gender</th>
+                                <th>Email</th>
+                                <th>Phone</th>
+                            </tr>
+                        </thead>
+                        <tbody id="patientsTableBody">
+                            <tr>
+                                <td colspan="7">Patient records have not been loaded.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
 
-            <div class="patients-table-wrapper">
-                <table class="patients-table">
-                    <thead>
-                        <tr>
-                            <th>Patient ID</th>
-                            <th>First Name</th>
-                            <th>Last Name</th>
-                            <th>Date of Birth</th>
-                            <th>Gender</th>
-                            <th>Email</th>
-                            <th>Phone</th>
-                        </tr>
-                    </thead>
-                    <tbody id="patientsTableBody">
-                        <tr>
-                            <td colspan="7">Patient records have not been loaded.</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-
-            <p id="patientResultsCount" class="patient-results-count"></p>
+                <p id="patientResultsCount" class="patient-results-count"></p>
+            </section>
         </section>
 
         <section id="inactivePatientsView" class="app-view" hidden>
             <div class="patients-toolbar">
                 <div>
                     <h2>Inactive Patients</h2>
-                    <p>Read-only access to deactivated patient records and appointment history.</p>
+                    <p>View inactive patient records, appointment history, and reactivate patients when needed.</p>
                 </div>
                 <div class="patients-toolbar-actions">
                     <button type="button" id="refreshInactivePatientsButton"
@@ -345,10 +351,11 @@ function showAssistantScreen() {
                             <th>Date of Birth</th>
                             <th>Email</th>
                             <th>Phone</th>
+                            <th>Action</th>
                         </tr>
                     </thead>
                     <tbody id="inactivePatientsTableBody">
-                        <tr><td colspan="6">No records loaded.</td></tr>
+                        <tr><td colspan="7">No records loaded.</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -481,43 +488,50 @@ function showAssistantScreen() {
 
 
 
-            <div class="patient-search">
-                <label for="appointmentSearch">Search appointments</label>
-                <input
-                    type="search"
-                    id="appointmentSearch"
-                    placeholder="Search by appointment ID, patient, provider, type, or status..."
-                >
-            </div>
-
-            <p id="appointmentsStatus" class="patients-status" role="status">
-                Select Appointments to load records.
-            </p>
-
-            <div class="patients-table-wrapper">
-                <table class="appointments-table">
-                    <thead>
-                        <tr>
-                            <th>Appointment ID</th>
-                            <th>Patient</th>
-                            <th>Date &amp; Time</th>
-                            <th>Type</th>
-                            <th>Duration</th>
-                            <th>Provider</th>
-                            <th>Status</th>
-                            <th>Reason</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-                    <tbody id="appointmentsTableBody">
-                        <tr>
-                            <td colspan="9">Appointment records have not been loaded.</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-
+            <div class="appointments-directory-panel">
+    <div class="appointments-directory-heading">
+        <div class="appointments-directory-title-group">
+            <h3>Appointment Directory</h3>
             <p id="appointmentResultsCount" class="patient-results-count"></p>
+        </div>
+
+        <div class="patient-search">
+            <label for="appointmentSearch">Search appointments</label>
+            <input
+                type="search"
+                id="appointmentSearch"
+                placeholder="Search by appointment ID, patient, provider, type, or status..."
+            >
+        </div>
+    </div>
+
+    <p id="appointmentsStatus" class="patients-status" role="status">
+        Select Appointments to load records.
+    </p>
+
+    <div class="patients-table-wrapper">
+        <table class="appointments-table">
+            <thead>
+                <tr>
+                    <th>Appointment ID</th>
+                    <th>Patient</th>
+                    <th>Date &amp; Time</th>
+                    <th>Type</th>
+                    <th>Duration</th>
+                    <th>Provider</th>
+                    <th>Status</th>
+                    <th>Reason</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody id="appointmentsTableBody">
+                <tr>
+                    <td colspan="9">Appointment records have not been loaded.</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
         </section>
 
         <section id="masterDataView" class="app-view" hidden>
@@ -761,9 +775,9 @@ function showAssistantScreen() {
 						try {
 								status.textContent = 'Loading appointment options...';
 
-								if (patients.length === 0) {
+                                                          if (patients.length === 0) {
 										await loadPatients();
-								}
+                                                          }
 
 								populateAppointmentPatients();
 
@@ -925,6 +939,9 @@ function switchView(view) {
         loadPatients();
     }
 
+    if (view === 'appointments') {
+        loadPatients();
+    }
     if (view === 'appointments' && appointments.length === 0) {
         loadAppointments();
     }
@@ -1086,7 +1103,7 @@ async function loadInactivePatients(force = false) {
         console.error('Inactive patient loading error:', error);
         status.textContent = error.message || 'Unable to load inactive patients.';
         body.innerHTML =
-            '<tr><td colspan="6">Unable to load inactive patient records.</td></tr>';
+            '<tr><td colspan="7">Unable to load inactive patient records.</td></tr>';
     }
 }
 
@@ -1118,7 +1135,7 @@ function renderInactivePatients() {
     if (filtered.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
-        cell.colSpan = 6;
+        cell.colSpan = 7;
         cell.textContent = 'No matching inactive patients found.';
         row.appendChild(cell);
         body.appendChild(row);
@@ -1166,10 +1183,67 @@ function renderInactivePatients() {
             row.appendChild(cell);
         });
 
+        const actionCell = document.createElement('td');
+        const reactivateButton = document.createElement('button');
+        reactivateButton.type = 'button';
+        reactivateButton.className = 'secondary-button';
+        reactivateButton.textContent = 'Reactivate';
+        reactivateButton.addEventListener('click', event => {
+            event.stopPropagation();
+            reactivateInactivePatient(
+                patient.patient_id,
+                `${patient.first_name} ${patient.last_name}`,
+                reactivateButton
+            );
+        });
+        actionCell.appendChild(reactivateButton);
+        row.appendChild(actionCell);
+
         body.appendChild(row);
     });
 }
 
+async function reactivateInactivePatient(patientId, patientName, button) {
+    if (!confirm(`Reactivate ${patientName}?`)) return;
+
+    button.disabled = true;
+    const status = document.getElementById('inactivePatientsStatus');
+
+    try {
+        const response = await fetch(
+            `/api/admin/inactive-patients/${encodeURIComponent(patientId)}/reactivate`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${authToken}`
+                }
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Unable to reactivate patient');
+        }
+
+        if (Number(selectedInactivePatientId) === Number(patientId)) {
+            selectedInactivePatientId = null;
+            document.getElementById('inactivePatientDetails').hidden = true;
+        }
+
+        await Promise.all([
+            loadInactivePatients(true),
+            loadPatients()
+        ]);
+
+        status.textContent = `${patientName} was reactivated successfully.`;
+    } catch (error) {
+        console.error('Patient reactivation error:', error);
+        status.textContent = error.message || 'Patient reactivation failed.';
+    } finally {
+        button.disabled = false;
+    }
+}
 // Load historical appointments for one inactive patient.
 async function loadInactivePatientHistory(patientId) {
     const requestId = ++inactivePatientHistoryRequest;

@@ -3835,7 +3835,7 @@ app.post(
                                         }
 
                                         const providerOptions = providersResult.rows.map(provider =>
-                                                `ID: ${provider.provider_id} — ${provider.provider_name}${provider.specialty ? ` (${provider.specialty})` : ''}`
+                                                `ID: ${provider.provider_id} - ${provider.provider_name}${provider.specialty ? ` (${provider.specialty})` : ''}`
                                         ).join('\n');
 
                                         const selectedProviderIdText = message.trim();
@@ -7326,6 +7326,50 @@ app.delete(
 
 
 
+app.post(
+    '/api/admin/inactive-patients/:id/reactivate',
+    authenticateToken,
+    authorizeRoles('admin'),
+    [
+        param('id')
+            .isInt({ min: 1 })
+            .withMessage('Valid patient ID is required')
+    ],
+    validateRequest,
+    async (req, res) => {
+        try {
+            const result = await pool.query(
+                `UPDATE patients
+                 SET is_active = TRUE
+                 WHERE patient_id = $1
+                   AND is_active = FALSE
+                 RETURNING patient_id, first_name, last_name`,
+                [req.params.id]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Inactive patient not found'
+                });
+            }
+
+            res.json({
+                success: true,
+                message: 'Patient reactivated successfully',
+                patient: result.rows[0]
+            });
+        } catch (error) {
+            console.error('Patient reactivation error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Patient reactivation failed'
+            });
+        }
+    }
+);
+
+
 // ======================================
 // Admin - Inactive Patient Archive
 // ======================================
@@ -9304,7 +9348,7 @@ app.get('/patient-diagnoses/patient/:patient_id', async (req, res) => {
 
 
 
-//PUT – Update Patient Diagnosis.
+//PUT - Update Patient Diagnosis.
 app.put('/patient-diagnoses/:diagnosis_id', async (req, res) => {
     try {
         const { diagnosis_id } = req.params;
@@ -9357,7 +9401,7 @@ app.put('/patient-diagnoses/:diagnosis_id', async (req, res) => {
 
 
 
-//DELETE – Deactivate Patient Diagnosis
+//DELETE - Deactivate Patient Diagnosis
 app.delete('/patient-diagnoses/:diagnosis_id', async (req, res) => {
     try {
         const { diagnosis_id } = req.params;
@@ -9542,7 +9586,7 @@ app.put('/patient-treatment-plans/:treatment_plan_id', async (req, res) => {
 });
 
 
-//DELETE – Deactivate Patient Treatment Plan
+//DELETE - Deactivate Patient Treatment Plan
 app.delete('/patient-treatment-plans/:treatment_plan_id', async (req, res) => {
     try {
         const { treatment_plan_id } = req.params;
@@ -9755,7 +9799,7 @@ app.put('/patient-vitals/:vital_id', async (req, res) => {
 });
 
 
-//DELETE – Deactivate Patient Vital Record
+//DELETE - Deactivate Patient Vital Record
 app.delete('/patient-vitals/:vital_id', async (req, res) => {
     try {
         const { vital_id } = req.params;
@@ -9793,7 +9837,7 @@ app.delete('/patient-vitals/:vital_id', async (req, res) => {
 
 
 
-//POST – Create Lab Result
+//POST - Create Lab Result
 app.post('/patient-lab-results', async (req, res) => {
     try {
         const {
@@ -9844,7 +9888,7 @@ app.post('/patient-lab-results', async (req, res) => {
 });
 
 
-//2 GET – Retrieve All Lab Results
+//2 GET - Retrieve All Lab Results
 
 app.get('/patient-lab-results', async (req, res) => {
     try {
@@ -9865,7 +9909,7 @@ app.get('/patient-lab-results', async (req, res) => {
 
 
 
-//3. GET – Retrieve Lab Results by Patient ID
+//3. GET - Retrieve Lab Results by Patient ID
 app.get('/patient-lab-results/patient/:patient_id', async (req, res) => {
     try {
         const { patient_id } = req.params;
@@ -9889,7 +9933,7 @@ app.get('/patient-lab-results/patient/:patient_id', async (req, res) => {
 
 
 
-//4. PUT – Update Lab Result
+//4. PUT - Update Lab Result
 app.put('/patient-lab-results/:lab_result_id', async (req, res) => {
     try {
         const { lab_result_id } = req.params;
@@ -9952,7 +9996,7 @@ app.put('/patient-lab-results/:lab_result_id', async (req, res) => {
 
 
 
-//5 DELETE – Deactivate Lab Result
+//5 DELETE - Deactivate Lab Result
 app.delete('/patient-lab-results/:lab_result_id', async (req, res) => {
     try {
         const { lab_result_id } = req.params;
@@ -9989,7 +10033,7 @@ app.delete('/patient-lab-results/:lab_result_id', async (req, res) => {
 
 
 
-//1 POST – Create Patient Procedure
+//1 POST - Create Patient Procedure
 app.post('/patient-procedures', async (req, res) => {
     try {
         const {
@@ -10042,7 +10086,7 @@ app.post('/patient-procedures', async (req, res) => {
 
 
 
-//2. GET – Retrieve All Procedures
+//2. GET - Retrieve All Procedures
 app.get('/patient-procedures', async (req, res) => {
     try {
         const result = await pool.query(
@@ -10062,7 +10106,7 @@ app.get('/patient-procedures', async (req, res) => {
 
 
 
-//3. GET – Retrieve Procedures by Patient ID
+//3. GET - Retrieve Procedures by Patient ID
 app.get('/patient-procedures/patient/:patient_id', async (req, res) => {
     try {
         const { patient_id } = req.params;
@@ -10086,7 +10130,7 @@ app.get('/patient-procedures/patient/:patient_id', async (req, res) => {
 
 
 
-//4. PUT – Update Patient Procedure
+//4. PUT - Update Patient Procedure
 app.put('/patient-procedures/:procedure_id', async (req, res) => {
     try {
         const { procedure_id } = req.params;
@@ -10149,7 +10193,7 @@ app.put('/patient-procedures/:procedure_id', async (req, res) => {
 
 
 
-//5. DELETE – Deactivate Patient Procedure
+//5. DELETE - Deactivate Patient Procedure
 
 app.delete('/patient-procedures/:procedure_id', async (req, res) => {
     try {
@@ -10188,7 +10232,7 @@ app.delete('/patient-procedures/:procedure_id', async (req, res) => {
  
 
 
-//API 1 — POST: Create a patient encounter
+//API 1 - POST: Create a patient encounter
 app.post('/patient-encounters', async (req, res) => {
     try {
         const {
@@ -10237,7 +10281,7 @@ app.post('/patient-encounters', async (req, res) => {
 
 
 
-//API 2 — GET: Retrieve all active encounters
+//API 2 - GET: Retrieve all active encounters
 app.get('/patient-encounters', async (req, res) => {
     try {
         const result = await pool.query(
@@ -10256,7 +10300,7 @@ app.get('/patient-encounters', async (req, res) => {
 });
 
 
-//API 3 – GET encounters by patient ID
+//API 3 - GET encounters by patient ID
 app.get('/patient-encounters/patient/:patient_id', async (req, res) => {
     try {
         const { patient_id } = req.params;
@@ -10282,7 +10326,7 @@ app.get('/patient-encounters/patient/:patient_id', async (req, res) => {
 
 
 
-//API 4 – PUT update encounter
+//API 4 - PUT update encounter
 app.put('/patient-encounters/:encounter_id', async (req, res) => {
     try {
         const { encounter_id } = req.params;
@@ -10352,7 +10396,7 @@ app.put('/patient-encounters/:encounter_id', async (req, res) => {
     }
 });
 
-//API 5 – DELETE deactivate encounter
+//API 5 - DELETE deactivate encounter
 app.delete('/patient-encounters/:encounter_id', async (req, res) => {
     try {
         const { encounter_id } = req.params;
@@ -10919,7 +10963,7 @@ app.post('/patient-pharmacy', async (req, res) => {
 
 
 
-//API 2 – GET: Retrieve all active pharmacies
+//API 2 - GET: Retrieve all active pharmacies
 app.get('/patient-pharmacy', async (req, res) => {
     try {
         const result = await pool.query(
@@ -10940,7 +10984,7 @@ app.get('/patient-pharmacy', async (req, res) => {
 });
 
 
-//API 3 – GET: Retrieve pharmacies by patient ID
+//API 3 - GET: Retrieve pharmacies by patient ID
 app.get('/patient-pharmacy/patient/:patient_id', async (req, res) => {
     try {
         const { patient_id } = req.params;
@@ -10965,7 +11009,7 @@ app.get('/patient-pharmacy/patient/:patient_id', async (req, res) => {
 });
 
 
-//API 4 – PUT: Update patient pharmacy
+//API 4 - PUT: Update patient pharmacy
 app.put('/patient-pharmacy/:patient_pharmacy_id', async (req, res) => {
     try {
         const { patient_pharmacy_id } = req.params;
@@ -11034,7 +11078,7 @@ app.put('/patient-pharmacy/:patient_pharmacy_id', async (req, res) => {
 });
 
 
-//API 5 – DELETE: Soft-delete patient pharmacy
+//API 5 - DELETE: Soft-delete patient pharmacy
 app.delete('/patient-pharmacy/:patient_pharmacy_id', async (req, res) => {
     try {
         const { patient_pharmacy_id } = req.params;
@@ -11074,7 +11118,7 @@ app.delete('/patient-pharmacy/:patient_pharmacy_id', async (req, res) => {
 
 
 
-//API 1 – POST: Create immunization
+//API 1 - POST: Create immunization
 app.post('/patient-immunizations', async (req, res) => {
     try {
         const {
@@ -11132,7 +11176,7 @@ app.post('/patient-immunizations', async (req, res) => {
 });
 
 
-//API 2 – GET: Retrieve all active immunizations
+//API 2 - GET: Retrieve all active immunizations
 app.get('/patient-immunizations', async (req, res) => {
     try {
         const result = await pool.query(
@@ -11155,7 +11199,7 @@ app.get('/patient-immunizations', async (req, res) => {
 
 
 
-//API 3 – GET: Retrieve immunizations by patient ID
+//API 3 - GET: Retrieve immunizations by patient ID
 app.get('/patient-immunizations/patient/:patient_id', async (req, res) => {
     try {
         const { patient_id } = req.params;
@@ -11180,7 +11224,7 @@ app.get('/patient-immunizations/patient/:patient_id', async (req, res) => {
 });
 
 
-//API 4 – PUT: Update immunization
+//API 4 - PUT: Update immunization
 app.put('/patient-immunizations/:immunization_id', async (req, res) => {
     try {
         const { immunization_id } = req.params;
@@ -11253,7 +11297,7 @@ app.put('/patient-immunizations/:immunization_id', async (req, res) => {
 
 
 
-//API 5 – DELETE: Soft-delete immunization
+//API 5 - DELETE: Soft-delete immunization
 app.delete('/patient-immunizations/:immunization_id', async (req, res) => {
     try {
         const { immunization_id } = req.params;
@@ -11292,7 +11336,7 @@ app.delete('/patient-immunizations/:immunization_id', async (req, res) => {
 
 
 
-//API 1 – POST: Create patient document record
+//API 1 - POST: Create patient document record
 app.post('/patient-documents', async (req, res) => {
     try {
         const {
@@ -11344,7 +11388,7 @@ app.post('/patient-documents', async (req, res) => {
 
 
 
-//API 2 – GET: Retrieve all active documents
+//API 2 - GET: Retrieve all active documents
 app.get('/patient-documents', async (req, res) => {
     try {
         const result = await pool.query(
@@ -11365,7 +11409,7 @@ app.get('/patient-documents', async (req, res) => {
 });
 
 
-//API 3 – GET: Retrieve documents by patient ID
+//API 3 - GET: Retrieve documents by patient ID
 app.get('/patient-documents/patient/:patient_id', async (req, res) => {
     try {
         const { patient_id } = req.params;
@@ -11391,7 +11435,7 @@ app.get('/patient-documents/patient/:patient_id', async (req, res) => {
 
 
 
-//API 4 – PUT: Update patient document
+//API 4 - PUT: Update patient document
 app.put('/patient-documents/:document_id', async (req, res) => {
     try {
         const { document_id } = req.params;
@@ -11456,7 +11500,7 @@ app.put('/patient-documents/:document_id', async (req, res) => {
 });
 
 
-//API 5 – DELETE: Soft-delete patient document
+//API 5 - DELETE: Soft-delete patient document
 app.delete('/patient-documents/:document_id', async (req, res) => {
     try {
         const { document_id } = req.params;

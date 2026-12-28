@@ -730,540 +730,6 @@ input:focus {
 
 
 /* =========================================================
-   HEALTHCARE AI — WIDE DESKTOP WORKSPACE + TABLE REFINEMENT
-   Appended as a visual-only layer; existing app behavior stays intact.
-   ========================================================= */
-
-:root {
-    --ui-ink: #172b4d;
-    --ui-muted: #64748b;
-    --ui-line: #d8e1ec;
-    --ui-line-strong: #c5d1df;
-    --ui-blue: #1769d2;
-    --ui-blue-dark: #1257b5;
-    --ui-surface: #ffffff;
-    --ui-canvas: #f3f6fb;
-    --ui-soft: #f7f9fc;
-    --ui-radius: 14px;
-    --ui-shadow: 0 12px 36px rgba(15, 35, 65, .08);
-}
-
-html {
-    min-width: 320px;
-    background: var(--ui-canvas);
-}
-
-body {
-    background:
-        radial-gradient(ellipse at 12% 0%, rgba(219, 234, 254, .62), transparent 38%),
-        linear-gradient(135deg, #f2f6fc 0%, #f7f9fc 55%, #eef3f9 100%);
-    color: var(--ui-ink);
-    font-size: 15px;
-    line-height: 1.5;
-}
-
-.login-container {
-    align-items: flex-start;
-    justify-content: center;
-    padding: 22px clamp(12px, 2vw, 32px);
-}
-
-.assistant-card {
-    width: min(1680px, calc(100vw - 44px));
-    max-width: 1680px;
-    min-height: calc(100vh - 44px);
-    margin: 0 auto;
-    padding: clamp(22px, 2.2vw, 36px);
-    border: 1px solid rgba(198, 211, 227, .9);
-    border-radius: 18px;
-    background: rgba(255, 255, 255, .98);
-    box-shadow: 0 18px 55px rgba(15, 35, 65, .10);
-}
-
-.assistant-header {
-    padding: 0 0 22px;
-    border-bottom: 1px solid var(--ui-line);
-}
-
-.assistant-header .brand-icon {
-    width: 44px;
-    height: 44px;
-    margin: 0;
-    border-radius: 12px;
-    font-size: 32px;
-}
-
-.assistant-header h1 {
-    font-size: clamp(25px, 2vw, 31px);
-    letter-spacing: -.035em;
-}
-
-.assistant-header .subtitle {
-    margin: 3px 0 0;
-    font-size: 14px;
-}
-
-.account-info {
-    min-width: 150px;
-}
-
-.user-name {
-    color: var(--ui-ink);
-    font-size: 14px;
-}
-
-.user-role {
-    padding: 2px 9px;
-    border: 1px solid #dbe7f5;
-    border-radius: 999px;
-    background: #f1f6fd;
-    color: #365b85;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .045em;
-}
-
-.app-navigation {
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    gap: 6px;
-    margin: 0 0 26px;
-    padding: 12px 0 0;
-    border-bottom: 1px solid var(--ui-line);
-    background: rgba(255, 255, 255, .96);
-    backdrop-filter: blur(12px);
-}
-
-.nav-tab {
-    padding: 13px 20px 12px;
-    border-bottom-width: 3px;
-    border-radius: 9px 9px 0 0;
-    color: #53657c;
-    font-size: 14px;
-    transition: color .15s ease, background .15s ease;
-}
-
-.nav-tab:hover {
-    background: #f3f7fc;
-    color: var(--ui-blue);
-}
-
-.nav-tab.active {
-    background: #f3f7ff;
-    color: var(--ui-blue-dark);
-}
-
-.app-view {
-    min-width: 0;
-    animation: ui-view-in .18s ease-out;
-}
-
-@keyframes ui-view-in {
-    from { opacity: .72; transform: translateY(3px); }
-    to { opacity: 1; transform: translateY(0); }
-}
-
-.chat-toolbar,
-.patients-toolbar {
-    margin: 10px 0 22px;
-}
-
-.chat-toolbar h2,
-.patients-toolbar h2 {
-    color: var(--ui-ink);
-    font-size: clamp(21px, 1.8vw, 26px);
-    letter-spacing: -.025em;
-}
-
-.chat-toolbar p,
-.patients-toolbar p {
-    color: var(--ui-muted);
-    font-size: 14px;
-}
-
-.secondary-button,
-.login-button {
-    min-height: 40px;
-    border-radius: 9px;
-    transition: background .15s ease, border-color .15s ease, box-shadow .15s ease, transform .15s ease;
-}
-
-.secondary-button {
-    border-color: var(--ui-line-strong);
-    background: #fff;
-    color: #334b68;
-    padding: 9px 15px;
-}
-
-.secondary-button:hover {
-    border-color: #9bb8da;
-    background: #f4f8fd;
-}
-
-.login-button {
-    background: linear-gradient(180deg, #2378df, #1762c4);
-    box-shadow: 0 3px 8px rgba(23, 105, 210, .16);
-}
-
-.login-button:hover {
-    background: linear-gradient(180deg, #1d6dce, #1257b5);
-    box-shadow: 0 5px 12px rgba(23, 105, 210, .2);
-}
-
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-    outline: 3px solid rgba(37, 115, 210, .22);
-    outline-offset: 2px;
-}
-
-.chat-messages {
-    height: clamp(430px, 58vh, 720px);
-    padding: clamp(18px, 2vw, 28px);
-    border: 1px solid var(--ui-line);
-    border-radius: 14px;
-    background: linear-gradient(180deg, #f7faff, #f4f7fb);
-}
-
-.chat-message {
-    padding: 14px 17px;
-    border-radius: 13px;
-    box-shadow: 0 2px 7px rgba(20, 40, 70, .035);
-    font-size: 14px;
-}
-
-.user-message {
-    background: #e2efff;
-    border: 1px solid #c8def9;
-}
-
-.assistant-message {
-    border-color: #dce5ef;
-}
-
-.chat-form textarea {
-    min-height: 88px;
-    padding: 15px 16px;
-    border-color: var(--ui-line-strong);
-    border-radius: 11px;
-    background: #fff;
-    font-size: 15px;
-}
-
-.chat-input-footer .login-button {
-    min-width: 120px;
-}
-
-.patients-summary > div {
-    min-width: 210px;
-    border-color: var(--ui-line);
-    border-radius: 12px;
-    background: linear-gradient(145deg, #f8fbff, #f1f6fc);
-    box-shadow: 0 3px 10px rgba(20, 40, 70, .035);
-}
-
-.patients-summary strong {
-    color: var(--ui-ink);
-    font-size: 30px;
-}
-
-.patient-search {
-    max-width: 620px;
-    margin: 18px 0 20px;
-}
-
-.patient-search input,
-.form-field input,
-.form-field select {
-    min-height: 44px;
-    border-color: var(--ui-line-strong);
-    border-radius: 9px;
-    background: #fff;
-    font-size: 14px;
-}
-
-.patient-search input:focus,
-.form-field input:focus,
-.form-field select:focus {
-    border-color: #6c9bd2;
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, .11);
-}
-
-.add-patient-section {
-    padding: clamp(18px, 2vw, 28px);
-    border-color: var(--ui-line);
-    border-radius: 14px;
-    background: #fbfcfe;
-    box-shadow: 0 4px 16px rgba(20, 40, 70, .035);
-}
-
-.add-patient-section h3 {
-    font-size: 18px;
-}
-
-.add-patient-grid {
-    gap: 20px 22px;
-}
-
-.patients-status {
-    padding: 4px 0;
-}
-
-/* Consistent table treatment for Patients, Appointments and Master Data. */
-.patients-table-wrapper,
-.table-container {
-    width: 100%;
-    max-width: 100%;
-    overflow: auto;
-    border: 1px solid var(--ui-line-strong);
-    border-radius: 12px;
-    background: #fff;
-    box-shadow: 0 4px 15px rgba(20, 40, 70, .045);
-    scrollbar-width: thin;
-    scrollbar-color: #b8c8da #f1f5f9;
-}
-
-.patients-table,
-.appointments-table,
-.table-container table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    background: #fff;
-    color: #2d4058;
-    font-size: 13px;
-    line-height: 1.45;
-}
-
-.patients-table {
-    min-width: 1050px;
-}
-
-.appointments-table {
-    min-width: 1320px;
-}
-
-.table-container table {
-    min-width: 760px;
-}
-
-.patients-table th,
-.patients-table td,
-.appointments-table th,
-.appointments-table td,
-.table-container th,
-.table-container td {
-    padding: 13px 14px;
-    border-right: 1px solid #edf1f6;
-    border-bottom: 1px solid #e4eaf1;
-    text-align: left;
-    vertical-align: middle;
-}
-
-.patients-table th:last-child,
-.patients-table td:last-child,
-.appointments-table th:last-child,
-.appointments-table td:last-child,
-.table-container th:last-child,
-.table-container td:last-child {
-    border-right: 0;
-}
-
-.patients-table thead th,
-.appointments-table thead th,
-.table-container thead th {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background: #edf3fa;
-    color: #314b69;
-    border-bottom: 1px solid #cbd8e6;
-    font-size: 12px;
-    font-weight: 750;
-    letter-spacing: .035em;
-    text-transform: uppercase;
-    white-space: nowrap;
-}
-
-.patients-table tbody td,
-.appointments-table tbody td,
-.table-container tbody td {
-    background: #fff;
-    color: #34465c;
-}
-
-.patients-table tbody tr:nth-child(even) td,
-.appointments-table tbody tr:nth-child(even) td,
-.table-container tbody tr:nth-child(even) td {
-    background: #fafbfd;
-}
-
-.patients-table tbody tr:hover td,
-.appointments-table tbody tr:hover td,
-.table-container tbody tr:hover td {
-    background: #eef5ff;
-}
-
-.patients-table tbody tr:last-child td,
-.appointments-table tbody tr:last-child td,
-.table-container tbody tr:last-child td {
-    border-bottom: 0;
-}
-
-.patients-table td,
-.appointments-table td,
-.table-container td {
-    white-space: nowrap;
-}
-
-.appointments-table td:nth-child(8) {
-    min-width: 180px;
-    max-width: 280px;
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
-
-.patients-table td:nth-child(6),
-.patients-table td:nth-child(7) {
-    white-space: normal;
-    min-width: 150px;
-}
-
-.patient-clickable-row:hover td {
-    background: #eaf3ff !important;
-}
-
-.patient-results-count {
-    color: var(--ui-muted);
-    font-size: 13px;
-}
-
-.patient-details-grid {
-    gap: 16px;
-}
-
-.patient-detail-card {
-    min-height: 94px;
-    padding: 20px;
-    border-color: var(--ui-line);
-    border-radius: 12px;
-    background: linear-gradient(150deg, #fff, #f9fbfe);
-    box-shadow: 0 3px 12px rgba(20, 40, 70, .035);
-}
-
-.patient-detail-value {
-    font-weight: 600;
-}
-
-#masterDataView .add-patient-section + .add-patient-section {
-    margin-top: 26px;
-}
-
-#masterDataView .table-container {
-    margin-top: 18px;
-}
-
-#masterDataView .table-container table {
-    min-width: 800px;
-}
-
-#masterDataView form .login-button,
-#masterDataView form .secondary-button,
-.add-patient-actions .login-button,
-.add-patient-actions .secondary-button {
-    width: auto;
-    min-width: 120px;
-    padding: 10px 16px;
-}
-
-#masterDataView form {
-    margin-bottom: 6px;
-}
-
-[hidden] {
-    display: none !important;
-}
-
-@media (min-width: 1500px) {
-    .assistant-card {
-        width: min(1760px, calc(100vw - 64px));
-        max-width: 1760px;
-    }
-    .patients-table,
-    .appointments-table,
-    .table-container table {
-        font-size: 13.5px;
-    }
-}
-
-@media (max-width: 900px) {
-    .assistant-card {
-        width: calc(100vw - 28px);
-        min-height: calc(100vh - 28px);
-        padding: 20px;
-    }
-    .appointments-table {
-        min-width: 1180px;
-    }
-}
-
-@media (max-width: 650px) {
-    .login-container {
-        padding: 8px;
-    }
-    .assistant-card {
-        width: 100%;
-        min-height: calc(100vh - 16px);
-        padding: 15px;
-        border-radius: 12px;
-    }
-    .assistant-header {
-        gap: 12px;
-    }
-    .assistant-header h1 {
-        font-size: 22px;
-    }
-    .assistant-header .brand-icon {
-        width: 38px;
-        height: 38px;
-        font-size: 27px;
-    }
-    .account-info {
-        max-width: 52%;
-        min-width: 0;
-    }
-    .app-navigation {
-        overflow-x: auto;
-        gap: 2px;
-        margin-bottom: 18px;
-    }
-    .nav-tab {
-        flex: 0 0 auto;
-        padding: 11px 12px;
-        font-size: 13px;
-    }
-    .patients-toolbar-actions {
-        width: 100%;
-    }
-    .patients-toolbar-actions button {
-        flex: 1 1 auto;
-    }
-    .add-patient-grid {
-        grid-template-columns: 1fr;
-    }
-    .patients-table-wrapper,
-    .table-container {
-        border-radius: 9px;
-    }
-    .chat-messages {
-        height: 55vh;
-        min-height: 340px;
-    }
-}
-/* =========================================================
    HEALTHCARE AI â€” WIDE DESKTOP WORKSPACE + TABLE REFINEMENT
    Appended as a visual-only layer; existing app behavior stays intact.
    ========================================================= */
@@ -1797,86 +1263,54 @@ textarea:focus-visible {
         min-height: 340px;
     }
 }
+/* =========================================================
 
-/* Provider Assignments: three-column desktop layout */
+/* Provider Assignments: consistent responsive layout */
+.patient-provider-panel {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 20px;
+}
+
+.patient-details-grid > .patient-provider-panel {
+    grid-column: 1 / -1;
+}
+
 .patient-provider-grid {
     display: grid;
+    width: 100%;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 16px;
-    align-items: end;
+    box-sizing: border-box;
 }
 
 .patient-provider-field {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    gap: 7px;
-}
-
-.patient-provider-select {
-    width: 100%;
-    min-width: 0;
-    min-height: 44px;
-}
-
-@media (max-width: 850px) {
-    .patient-provider-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
-@media (max-width: 560px) {
-    .patient-provider-grid {
-        grid-template-columns: 1fr;
-    }
-}
-/* Larger, easier-to-read Provider Assignment dropdowns */
-.patient-provider-field {
+    gap: 6px;
     font-size: 14px;
     font-weight: 600;
-}
-
-.patient-provider-select {
-    width: 100%;
-    min-height: 52px;
-    padding: 12px 14px;
-    border: 1px solid #b8c8da;
-    border-radius: 9px;
-    background-color: #ffffff;
-    color: #263b55;
-    font-size: 15px;
     line-height: 1.4;
 }
-/* Provider Assignments — larger full-width controls */
-.patient-provider-panel {
-    width: 100%;
-    max-width: 100%;
-    padding: 26px;
-}
-
-.patient-provider-grid {
-    width: 100%;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 20px;
-}
-
-.patient-provider-field {
-    width: 100%;
-    font-size: 15px;
-    font-weight: 700;
-}
 
 .patient-provider-select {
-    box-sizing: border-box;
     display: block;
     width: 100%;
-    height: 60px;
-    min-height: 60px;
-    padding: 14px 16px;
-    font-size: 17px;
-    font-weight: 600;
-    border: 2px solid #aebfd2;
-    border-radius: 10px;
+    min-width: 0;
+    height: 44px;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid #b8c8da;
+    border-radius: 8px;
+    background-color: #ffffff;
+    color: #263b55;
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 1.4;
 }
 
 @media (max-width: 850px) {
@@ -1894,89 +1328,876 @@ textarea:focus-visible {
         grid-template-columns: 1fr;
     }
 }
-/* Provider Assignments: wider fields and single-line labels */
-.patient-provider-panel {
-    width: 100%;
-    max-width: 100%;
-    padding: 24px;
-    box-sizing: border-box;
+/* ==========================================
+   PATIENTS SCREEN - VISUAL REDESIGN
+   Scoped to Patients only; preserve other views.
+========================================== */
+
+#patientsView .patients-toolbar {
+    margin: 8px 0 22px;
+    padding: 22px 24px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.06);
 }
 
-.patient-provider-grid {
-    display: grid;
-    width: 100%;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 24px;
+#patientsView .patients-toolbar h2 {
+    margin-bottom: 7px;
+    color: #172b4d;
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: -0.6px;
 }
 
-.patient-provider-field {
+#patientsView .patients-toolbar p {
+    color: #64748b;
+    line-height: 1.5;
+}
+
+#patientsView .patients-toolbar-actions {
+    gap: 12px;
+}
+
+#patientsView .patients-toolbar-actions button {
+    width: auto;
+    min-width: 112px;
+    min-height: 40px;
+    padding: 10px 17px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#patientsView .patients-summary {
+    margin: 0 0 16px;
+}
+
+#patientsView .patients-summary > div {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
     width: 100%;
     min-width: 0;
-    white-space: nowrap;
-    font-size: 15px;
-    font-weight: 700;
+    padding: 17px 22px;
+    background: linear-gradient(105deg, #f0f6ff 0%, #ffffff 75%);
+    border: 1px solid #d8e5f5;
+    border-left: 4px solid #3978c6;
+    border-radius: 11px;
+    box-shadow: 0 2px 8px rgba(30, 55, 85, 0.04);
 }
 
-.patient-provider-select {
-    display: block;
+#patientsView .summary-label {
+    margin: 0;
+    color: #526780;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#patientsView .patients-summary strong {
+    color: #1e4f91;
+    font-size: 30px;
+    line-height: 1;
+}
+
+#patientsView .patient-search {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    align-items: center;
+    gap: 16px;
+    max-width: none;
+    margin: 0 0 16px;
+    padding: 15px 18px;
+    background: #ffffff;
+    border: 1px solid #e0e7ef;
+    border-radius: 11px;
+}
+
+#patientsView .patient-search label {
+    margin: 0;
+    color: #334b68;
+    font-size: 13px;
+    font-weight: 650;
+}
+
+#patientsView .patient-search input {
+    max-width: 720px;
+    min-height: 42px;
+    padding: 10px 14px;
+    background: #fbfcfe;
+    border-color: #d5deea;
+    border-radius: 8px;
+}
+
+#patientsView .patients-status {
+    margin: 10px 2px;
+    color: #64748b;
+    font-size: 12px;
+}
+
+#patientsView .patients-table-wrapper {
+    border: 1px solid #dce4ee;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.05);
+}
+
+#patientsView .patients-table {
+    min-width: 1050px;
+    font-size: 13px;
+}
+
+#patientsView .patients-table thead th {
+    padding: 15px 14px;
+    background: #edf3fa;
+    color: #344b67;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.045em;
+    text-transform: uppercase;
+    border-bottom: 1px solid #d7e1ed;
+}
+
+#patientsView .patients-table tbody td {
+    padding: 14px;
+    color: #334155;
+    line-height: 1.45;
+}
+
+#patientsView .patients-table tbody tr:nth-child(even) td {
+    background: #f8fafd;
+}
+
+#patientsView .patients-table tbody tr:hover td {
+    background: #edf5ff;
+}
+
+#patientsView .patient-results-count {
+    margin: 12px 2px 4px;
+    color: #64748b;
+    font-size: 12px;
+}
+
+#patientsView .add-patient-section {
+    margin: 0 0 22px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 13px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.05);
+}
+
+#patientsView .add-patient-section h3 {
+    color: #203b5c;
+    font-size: 19px;
+}
+
+@media (max-width: 650px) {
+    #patientsView .patients-toolbar {
+        align-items: stretch;
+        padding: 18px;
+    }
+
+    #patientsView .patients-toolbar-actions {
+        width: 100%;
+    }
+
+    #patientsView .patients-toolbar-actions button {
+        flex: 1 1 auto;
+    }
+
+    #patientsView .patient-search {
+        grid-template-columns: 1fr;
+        gap: 9px;
+        padding: 14px;
+    }
+
+    #patientsView .patient-search input {
+        max-width: none;
+    }
+
+    #patientsView .patients-summary > div {
+        width: auto;
+    }
+}
+
+/* ==========================================
+   PATIENT DIRECTORY - GROUPED LIST LAYOUT
+========================================== */
+
+#patientsView .patients-directory-panel {
+    margin: 0 0 18px;
+    padding: 20px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.05);
+}
+
+#patientsView .patients-directory-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #e8edf3;
+}
+
+#patientsView .patients-directory-title-group {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    flex: 0 0 auto;
+}
+
+#patientsView .patients-directory-title-group h3 {
+    margin: 0;
+    color: #203b5c;
+    font-size: 17px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+#patientsView .patients-directory-meta {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 11px;
+    background: #f0f6ff;
+    border: 1px solid #dce8f7;
+    border-radius: 8px;
+    white-space: nowrap;
+}
+
+#patientsView .patients-directory-meta .summary-label {
+    margin: 0;
+    color: #526780;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#patientsView .patients-directory-meta strong {
+    color: #1e4f91;
+    font-size: 17px;
+    line-height: 1;
+}
+
+#patientsView .patients-directory-panel .patient-search {
+    display: grid;
+    grid-template-columns: auto minmax(220px, 1fr);
+    align-items: center;
+    gap: 12px;
+    width: min(570px, 55%);
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+}
+
+#patientsView .patients-directory-panel .patient-search label {
+    margin: 0;
+    white-space: nowrap;
+}
+
+#patientsView .patients-directory-panel .patient-search input {
+    width: 100%;
+    max-width: none;
+}
+
+#patientsView .patients-directory-panel .patients-status {
+    margin: 12px 2px;
+}
+
+#patientsView .patients-directory-panel .patients-table-wrapper {
+    box-shadow: none;
+}
+
+#patientsView .patients-directory-panel .patient-results-count {
+    margin-bottom: 0;
+}
+
+@media (max-width: 850px) {
+    #patientsView .patients-directory-heading {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 15px;
+    }
+
+    #patientsView .patients-directory-panel .patient-search {
+        width: 100%;
+    }
+}
+
+@media (max-width: 560px) {
+    #patientsView .patients-directory-panel {
+        padding: 14px;
+    }
+
+    #patientsView .patients-directory-title-group {
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+
+    #patientsView .patients-directory-panel .patient-search {
+        grid-template-columns: 1fr;
+        gap: 7px;
+    }
+}
+
+/* ==========================================
+   APPOINTMENT DIRECTORY - GROUPED LIST LAYOUT
+========================================== */
+
+#appointmentsView .appointments-directory-panel {
+    margin: 0 0 18px;
+    padding: 20px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.05);
+}
+
+#appointmentsView .appointments-directory-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #e8edf3;
+}
+
+#appointmentsView .appointments-directory-title-group {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    flex: 0 0 auto;
+}
+
+#appointmentsView .appointments-directory-title-group h3 {
+    margin: 0;
+    color: #203b5c;
+    font-size: 17px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+#appointmentsView .appointments-directory-title-group .patient-results-count {
+    margin: 0;
+    padding: 7px 11px;
+    color: #1e4f91;
+    background: #f0f6ff;
+    border: 1px solid #dce8f7;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+#appointmentsView .appointments-directory-panel .patient-search {
+    display: grid;
+    grid-template-columns: auto minmax(220px, 1fr);
+    align-items: center;
+    gap: 12px;
+    width: min(600px, 58%);
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+}
+
+#appointmentsView .appointments-directory-panel .patient-search label {
+    margin: 0;
+    white-space: nowrap;
+}
+
+#appointmentsView .appointments-directory-panel .patient-search input {
+    width: 100%;
+    max-width: none;
+}
+
+#appointmentsView .appointments-directory-panel .patients-status {
+    margin: 12px 2px;
+}
+
+#appointmentsView .appointments-directory-panel .patients-table-wrapper {
+    box-shadow: none;
+}
+
+@media (max-width: 900px) {
+    #appointmentsView .appointments-directory-heading {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 15px;
+    }
+
+    #appointmentsView .appointments-directory-panel .patient-search {
+        width: 100%;
+    }
+}
+
+@media (max-width: 560px) {
+    #appointmentsView .appointments-directory-panel {
+        padding: 14px;
+    }
+
+    #appointmentsView .appointments-directory-title-group {
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+
+    #appointmentsView .appointments-directory-panel .patient-search {
+        grid-template-columns: 1fr;
+        gap: 7px;
+    }
+}
+/* ==========================================
+   APPOINTMENTS TOOLBAR - MATCH PATIENTS VIEW
+========================================== */
+
+#appointmentsView .patients-toolbar {
+    margin: 8px 0 22px;
+    padding: 22px 24px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.06);
+}
+
+#appointmentsView .patients-toolbar h2 {
+    margin-bottom: 7px;
+    color: #172b4d;
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: -0.6px;
+}
+
+#appointmentsView .patients-toolbar p {
+    color: #64748b;
+    line-height: 1.5;
+}
+
+#appointmentsView .patients-toolbar-actions {
+    gap: 12px;
+}
+
+#appointmentsView .patients-toolbar-actions button {
+    width: auto;
+    min-width: 112px;
+    min-height: 40px;
+    padding: 10px 17px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+@media (max-width: 650px) {
+    #appointmentsView .patients-toolbar {
+        align-items: stretch;
+        padding: 18px;
+    }
+
+    #appointmentsView .patients-toolbar-actions {
+        width: 100%;
+    }
+
+    #appointmentsView .patients-toolbar-actions button {
+        flex: 1 1 auto;
+    }
+}
+/* ==========================================
+   MASTER DATA TOOLBAR - MATCH DIRECTORY VIEWS
+========================================== */
+
+#masterDataView .patients-toolbar {
+    margin: 8px 0 22px;
+    padding: 22px 24px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.06);
+}
+
+#masterDataView .patients-toolbar h2 {
+    margin-bottom: 7px;
+    color: #172b4d;
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: -0.6px;
+}
+
+#masterDataView .patients-toolbar p {
+    color: #64748b;
+    line-height: 1.5;
+}
+
+#masterDataView .patients-toolbar > button {
+    width: auto;
+    min-width: 112px;
+    min-height: 40px;
+    padding: 10px 17px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+@media (max-width: 650px) {
+    #masterDataView .patients-toolbar {
+        align-items: stretch;
+        padding: 18px;
+    }
+
+    #masterDataView .patients-toolbar > button {
+        width: 100%;
+        max-width: 180px;
+    }
+}
+/* ==========================================
+   ASSISTANT TOOLBAR - MATCH DIRECTORY VIEWS
+========================================== */
+
+#assistantView .chat-toolbar {
+    margin: 8px 0 22px;
+    padding: 22px 24px;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.06);
+}
+
+#assistantView .chat-toolbar h2 {
+    margin-bottom: 7px;
+    color: #172b4d;
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: -0.6px;
+}
+
+#assistantView .chat-toolbar p {
+    color: #64748b;
+    line-height: 1.5;
+}
+
+#assistantView .chat-toolbar > button {
+    width: auto;
+    min-width: 150px;
+    min-height: 40px;
+    padding: 10px 17px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+@media (max-width: 650px) {
+    #assistantView .chat-toolbar {
+        align-items: stretch;
+        padding: 18px;
+    }
+
+    #assistantView .chat-toolbar > button {
+        width: 100%;
+        max-width: 200px;
+    }
+}
+/* COMPACT EMPTY STATE - AI ASSISTANT */
+#assistantView #chatMessages:has(.chat-welcome) {
+    height: 190px;
+    min-height: 190px;
+    padding: 20px;
+    justify-content: center;
+}
+
+#assistantView #chatMessages:has(.chat-welcome) .chat-welcome {
+    margin: 0 auto;
+    max-width: 520px;
+}
+
+#assistantView #chatMessages:has(.chat-welcome) .chat-welcome h3 {
+    font-size: 19px;
+    margin-bottom: 6px;
+}
+
+#assistantView #chatMessages:has(.chat-welcome) .chat-welcome p {
+    font-size: 13px;
+    line-height: 1.45;
+    margin-bottom: 0;
+}
+
+@media (max-width: 650px) {
+    #assistantView #chatMessages:has(.chat-welcome) {
+        height: 160px;
+        min-height: 160px;
+        padding: 16px;
+    }
+}
+
+
+/* ==========================================
+   AI ASSISTANT - UNIFIED CHAT PANEL
+========================================== */
+
+#assistantView .assistant-chat-panel {
+    margin: 8px 0 22px;
+    overflow: hidden;
+    background: #ffffff;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(30, 55, 85, 0.06);
+}
+
+#assistantView .assistant-chat-panel .chat-toolbar {
+    margin: 0;
+    padding: 20px 24px;
+    background: #ffffff;
+    border: 0;
+    border-bottom: 1px solid #e6edf5;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+#assistantView .assistant-chat-panel .chat-toolbar h2 {
+    margin-bottom: 5px;
+}
+
+#assistantView .assistant-chat-panel .chat-toolbar p {
+    margin: 0;
+}
+
+#assistantView .assistant-chat-panel #chatMessages {
+    margin: 0;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: linear-gradient(180deg, #fbfdff, #f7faff);
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) {
+    height: 150px;
+    min-height: 150px;
+    padding: 14px 20px;
+    justify-content: center;
+    background: #ffffff;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome {
+    margin: 0 auto;
+    max-width: 520px;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome h3 {
+    margin-bottom: 6px;
+    font-size: 19px;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome p {
+    margin-bottom: 0;
+    font-size: 13px;
+    line-height: 1.45;
+}
+
+@media (max-width: 650px) {
+    #assistantView .assistant-chat-panel .chat-toolbar {
+        align-items: stretch;
+        padding: 16px 18px;
+    }
+
+    #assistantView .assistant-chat-panel .chat-toolbar > button {
+        width: 100%;
+        max-width: 200px;
+    }
+
+    #assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) {
+        height: 135px;
+        min-height: 135px;
+        padding: 12px;
+    }
+}
+
+/* ==========================================
+   AI ASSISTANT - CHATGPT STYLE LAYOUT
+========================================== */
+
+#assistantView .assistant-chat-panel {
+    margin: 8px 0 0;
+    overflow: visible;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+#assistantView .assistant-chat-panel .chat-toolbar {
+    padding: 12px 4px 18px;
+    border: 0;
+    background: transparent;
+}
+
+#assistantView .assistant-chat-panel .chat-toolbar h2 {
+    margin: 0;
+    font-size: 24px;
+}
+
+#assistantView .assistant-chat-panel #chatMessages {
     box-sizing: border-box;
     width: 100%;
-    height: 64px;
-    min-height: 64px;
-    padding: 14px 16px;
-    font-size: 17px;
+    height: clamp(360px, calc(100vh - 470px), 620px);
+    min-height: 360px;
+    padding: 24px 12px;
+    gap: 20px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) {
+    height: clamp(360px, calc(100vh - 470px), 620px);
+    min-height: 360px;
+    justify-content: center;
+    background: transparent;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome {
+    max-width: 600px;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome h3 {
+    margin-bottom: 10px;
+    font-size: 28px;
     font-weight: 600;
-    border: 2px solid #aebfd2;
+    color: #26364a;
+}
+
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome p {
+    font-size: 15px;
+    color: #64748b;
+    line-height: 1.6;
+}
+
+#assistantView .chat-message {
+    max-width: min(78%, 760px);
+    padding: 13px 17px;
+    border-radius: 16px;
+}
+
+#assistantView .assistant-message {
+    background: transparent;
+    border: 0;
+    padding-left: 4px;
+}
+
+#assistantView .user-message {
+    background: #edf3fa;
+    color: #26364a;
+}
+
+#assistantView .chat-form {
+    box-sizing: border-box;
+    max-width: 900px;
+    margin: 12px auto 0;
+    padding: 8px 12px 10px;
+    background: #ffffff;
+    border: 1px solid #d5dee8;
+    border-radius: 18px;
+    box-shadow: 0 2px 8px rgba(30, 55, 85, 0.06);
+}
+
+#assistantView .chat-form textarea {
+    width: 100%;
+    min-height: 55px;
+    max-height: 180px;
+    padding: 10px 8px;
+    resize: vertical;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    box-shadow: none;
+    font-size: 15px;
+}
+
+#assistantView .chat-form textarea:focus {
+    border: 0;
+    box-shadow: none;
+    outline: none;
+}
+
+#assistantView .chat-form textarea:disabled {
+    background: transparent;
+}
+
+#assistantView .chat-input-footer {
+    margin-top: 2px;
+    padding: 0 2px;
+}
+
+#assistantView .chat-input-footer .login-button {
+    min-width: 90px;
+    min-height: 36px;
     border-radius: 10px;
 }
 
-@media (max-width: 850px) {
-    .patient-provider-grid {
-        grid-template-columns: 1fr;
+#assistantView .chat-status {
+    max-width: 900px;
+    margin: 8px auto 0;
+    text-align: center;
+    color: #8793a3;
+}
+
+@media (max-width: 650px) {
+    #assistantView .assistant-chat-panel .chat-toolbar {
+        align-items: center;
+        flex-direction: row;
+        padding: 10px 0 14px;
     }
 
-    .patient-provider-field {
-        white-space: normal;
+    #assistantView .assistant-chat-panel .chat-toolbar h2 {
+        font-size: 21px;
+    }
+
+    #assistantView .assistant-chat-panel .chat-toolbar > button {
+        width: auto;
+        min-width: 0;
+        max-width: none;
+        padding: 9px 12px;
+    }
+
+    #assistantView .assistant-chat-panel #chatMessages,
+    #assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) {
+        height: 380px;
+        min-height: 300px;
+        padding: 16px 4px;
+    }
+
+    #assistantView .chat-message {
+        max-width: 92%;
+    }
+
+    #assistantView .chat-form {
+        margin-top: 10px;
+        border-radius: 15px;
     }
 }
-/* Fix Provider Assignments being confined to one patient-detail grid cell */
-.patient-details-grid > .patient-provider-panel {
-    grid-column: 1 / -1;
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
+
+/* AI ASSISTANT - REDUCE EMPTY WELCOME SPACE */
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) {
+    height: 190px;
+    min-height: 190px;
+    padding: 16px 12px;
+    justify-content: center;
 }
 
-.patient-provider-grid {
-    display: grid;
-    width: 100%;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 28px;
-    box-sizing: border-box;
+#assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) .chat-welcome {
+    margin: 0 auto;
 }
 
-.patient-provider-field {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    white-space: normal;
-    line-height: 1.4;
-    overflow-wrap: normal;
-}
-
-.patient-provider-select {
-    width: 100%;
-    min-width: 0;
-    height: 64px;
-    box-sizing: border-box;
-    font-size: 17px;
-}
-
-@media (max-width: 850px) {
-    .patient-provider-grid {
-        grid-template-columns: 1fr;
+@media (max-width: 650px) {
+    #assistantView .assistant-chat-panel #chatMessages:has(.chat-welcome) {
+        height: 180px;
+        min-height: 180px;
+        padding: 12px 8px;
     }
 }
