@@ -3657,6 +3657,12 @@ function renderAppointmentActions(appointment, content) {
     const currentType = String(appointment.appointment_type || '');
     const currentProviderId = String(appointment.provider_id || '');
 
+    const activeTypeExists = masterAppointmentTypes.some(item =>
+        item.is_active &&
+        String(item.appointment_type_name || '').trim().toLowerCase() ===
+            currentType.trim().toLowerCase()
+    );
+
     const typeOptions = masterAppointmentTypes
         .filter(item => item.is_active)
         .map(item => {
@@ -3664,7 +3670,19 @@ function renderAppointmentActions(appointment, content) {
             return `<option value="${escapeHTML(value)}" ${
                 value === currentType ? 'selected' : ''
             }>${escapeHTML(value)}</option>`;
-        }).join('');
+        }).join('') +
+        (!activeTypeExists && currentType
+            ? `<option value="${escapeHTML(currentType)}" selected>${escapeHTML(currentType)} (Inactive — existing appointment)</option>`
+            : '');
+
+    const activeProviderExists = masterProviders.some(item =>
+        item.is_active &&
+        String(item.provider_id) === currentProviderId
+    );
+
+    const typeSafeCurrentProviderName = String(
+        appointment.provider_name || `Provider #${currentProviderId}`
+    );
 
     const providerOptions = masterProviders
         .filter(item => item.is_active)
@@ -3679,7 +3697,10 @@ function renderAppointmentActions(appointment, content) {
             return `<option value="${escapeHTML(value)}" ${
                 value === currentProviderId ? 'selected' : ''
             }>${escapeHTML(name)}</option>`;
-        }).join('');
+        }).join('') +
+        (!activeProviderExists && currentProviderId
+            ? `<option value="${escapeHTML(currentProviderId)}" selected>${escapeHTML(typeSafeCurrentProviderName)} (Inactive — existing appointment)</option>`
+            : '');
 
     const statusOptions = currentStatus === 'SCHEDULED'
         ? [

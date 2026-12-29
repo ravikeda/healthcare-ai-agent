@@ -8872,7 +8872,7 @@ app.put(
 
             // Verify that the appointment exists and its patient is active
             const appointmentAccessResult = await pool.query(
-                `SELECT a.patient_id
+                `SELECT a.patient_id, a.appointment_type, a.provider_id, a.provider_name
                  FROM appointments a
                  JOIN patients p
                     ON a.patient_id = p.patient_id
@@ -8974,7 +8974,7 @@ app.put(
                 });
             }
 
-            // Validate active appointment type
+            // Validate appointment type; allow the existing inactive value
             const typeMasterResult = await pool.query(
                 `SELECT appointment_type_name
                  FROM appointment_type_master
@@ -8984,13 +8984,24 @@ app.put(
                 [appointment_type]
             );
 
-            if (typeMasterResult.rows.length === 0) {
+            const existingAppointment =
+                appointmentAccessResult.rows[0];
+
+            const keepsExistingInactiveType =
+                typeMasterResult.rows.length === 0 &&
+                String(existingAppointment.appointment_type || '').trim().toLowerCase() ===
+                appointment_type.trim().toLowerCase();
+
+            if (
+                typeMasterResult.rows.length === 0 &&
+                !keepsExistingInactiveType
+            ) {
                 return res.status(400).json({
                     error: 'Invalid or inactive appointment type'
                 });
             }
 
-            // Validate active provider by provider ID
+            // Validate provider; allow the existing inactive provider
             const providerMasterResult = await pool.query(
                 `SELECT provider_id, provider_name
                  FROM provider_master
@@ -8999,21 +9010,35 @@ app.put(
                 [provider_id]
             );
 
-            if (providerMasterResult.rows.length === 0) {
+            const keepsExistingInactiveProvider =
+                providerMasterResult.rows.length === 0 &&
+                Number(existingAppointment.provider_id) === provider_id;
+
+            if (
+                providerMasterResult.rows.length === 0 &&
+                !keepsExistingInactiveProvider
+            ) {
                 return res.status(400).json({
                     error: 'Invalid or inactive provider'
                 });
             }
 
-            // Use official master-data names
+            // Use official master-data values when active;
+            // preserve existing values when inactive.
             const officialAppointmentType =
-                typeMasterResult.rows[0].appointment_type_name;
+                typeMasterResult.rows.length > 0
+                    ? typeMasterResult.rows[0].appointment_type_name
+                    : existingAppointment.appointment_type;
 
             const officialProviderId =
-                providerMasterResult.rows[0].provider_id;
+                providerMasterResult.rows.length > 0
+                    ? providerMasterResult.rows[0].provider_id
+                    : existingAppointment.provider_id;
 
             const officialProviderName =
-                providerMasterResult.rows[0].provider_name;
+                providerMasterResult.rows.length > 0
+                    ? providerMasterResult.rows[0].provider_name
+                    : existingAppointment.provider_name;
 
             const textError = validateAppointmentTextFields({
                 appointment_type,
