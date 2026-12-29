@@ -326,6 +326,70 @@ async function recordActivityAudit({
     );
 }
 
+
+// ==========================================
+// SHARED APPOINTMENT MUTATION + AUDIT TRANSACTION
+// ==========================================
+
+async function runAppointmentMutationWithAudit({
+    actor,
+    actionType,
+    summary,
+    query,
+    values
+}) {
+    const client = await pool.connect();
+
+    try {
+        await client.query('BEGIN');
+
+        const result = await client.query(query, values);
+
+        // No appointment was changed; do not create an audit event.
+        if (!result.rows || result.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return result;
+        }
+
+        const appointment = result.rows[0];
+
+        await recordActivityAudit({
+            actor,
+            actionType,
+            entityType: 'appointment',
+            entityId: appointment.appointment_id,
+            patientId: appointment.patient_id,
+            appointmentId: appointment.appointment_id,
+            summary,
+            details: {
+                appointment_date: appointment.appointment_date,
+                appointment_type: appointment.appointment_type,
+                provider_id: appointment.provider_id,
+                status: appointment.status,
+                duration_minutes: appointment.duration_minutes
+            }
+        }, client);
+
+        await client.query('COMMIT');
+
+        return result;
+
+    } catch (error) {
+        try {
+            await client.query('ROLLBACK');
+        } catch (rollbackError) {
+            console.error(
+                'Appointment audit transaction rollback error:',
+                rollbackError
+            );
+        }
+
+        throw error;
+
+    } finally {
+        client.release();
+    }
+}
 // AI CONVERSATION HISTORY AUTOMATIC CLEANUP
 // ==========================================
 
@@ -411,7 +475,8 @@ async function createAppointmentRecord({
     provider_id,
     status = 'SCHEDULED',
     reason,
-    duration_minutes
+    duration_minutes,
+    actor
 }) {
 
     // Validate patient ID
@@ -583,8 +648,11 @@ async function createAppointmentRecord({
             };
         }
 
-        const result = await pool.query(
-            `WITH active_patient AS MATERIALIZED (
+        const result = await runAppointmentMutationWithAudit({
+            actor,
+            actionType: 'APPOINTMENT_CREATED',
+            summary: 'Appointment created',
+            query: `WITH active_patient AS MATERIALIZED (
                  SELECT patient_id
                  FROM patients
                  WHERE patient_id = $1
@@ -613,7 +681,7 @@ async function createAppointmentRecord({
                     $8
              FROM active_patient
              RETURNING *`,
-            [
+            values: [
                 patientId,
                 appointment_date,
                 officialAppointmentType,
@@ -623,7 +691,7 @@ async function createAppointmentRecord({
                 statusResult.value,
                 reason
             ]
-        );
+        });
 
         if (result.rows.length === 0) {
             return {
@@ -667,7 +735,8 @@ async function createAppointmentRecord({
 
 async function rescheduleAppointmentRecord({
     appointment_id,
-    appointment_date
+    appointment_date,
+    actor
 }) {
 
     // Validate appointment ID
@@ -708,8 +777,11 @@ async function rescheduleAppointmentRecord({
 
     try {
 
-        const result = await pool.query(
-            `UPDATE appointments AS a
+        const result = await runAppointmentMutationWithAudit({
+            actor,
+            actionType: 'APPOINTMENT_RESCHEDULED',
+            summary: 'Appointment rescheduled',
+            query: `UPDATE appointments AS a
              SET appointment_date = $1::timestamp
              WHERE a.appointment_id = $2
              AND a.status IN ('SCHEDULED', 'CONFIRMED')
@@ -720,11 +792,11 @@ async function rescheduleAppointmentRecord({
                  AND p.is_active = TRUE
              )
              RETURNING *`,
-            [
+            values: [
                 appointment_date.replace('T', ' '),
                 appointmentId
             ]
-        );
+        });
 
         if (result.rows.length === 0) {
 
@@ -792,7 +864,10 @@ async function rescheduleAppointmentRecord({
 // SHARED APPOINTMENT CANCELLATION
 // ==========================================
 
-async function cancelAppointmentRecord({ appointment_id }) {
+async function cancelAppointmentRecord({
+    appointment_id,
+    actor
+}) {
 
     // Validate appointment ID
     const appointmentId = Number(appointment_id);
@@ -810,8 +885,11 @@ async function cancelAppointmentRecord({ appointment_id }) {
 
     try {
 
-        const result = await pool.query(
-            `UPDATE appointments
+        const result = await runAppointmentMutationWithAudit({
+            actor,
+            actionType: 'APPOINTMENT_CANCELLED',
+            summary: 'Appointment cancelled',
+            query: `UPDATE appointments
              SET status = 'CANCELLED'
              WHERE appointment_id = $1
              AND status IN ('SCHEDULED', 'CONFIRMED')
@@ -822,8 +900,8 @@ async function cancelAppointmentRecord({ appointment_id }) {
                  AND p.is_active = TRUE
              )
              RETURNING *`,
-            [appointmentId]
-        );
+            values: [appointmentId]
+        });
 
         if (result.rows.length === 0) {
 
@@ -884,7 +962,8 @@ async function cancelAppointmentRecord({ appointment_id }) {
 
 async function updateAppointmentStatusRecord({
     appointment_id,
-    status
+    status,
+    actor
 }) {
 
     // Validate appointment ID
@@ -917,8 +996,11 @@ async function updateAppointmentStatusRecord({
 
     try {
 
-        const result = await pool.query(
-            `UPDATE appointments
+        const result = await runAppointmentMutationWithAudit({
+            actor,
+            actionType: 'APPOINTMENT_STATUS_CHANGED',
+            summary: 'Appointment status changed',
+            query: `UPDATE appointments
              SET status = $1
              WHERE appointment_id = $2
              AND (
@@ -935,8 +1017,8 @@ async function updateAppointmentStatusRecord({
                  AND p.is_active = TRUE
              )
              RETURNING *`,
-            [newStatus, appointmentId]
-        );
+            values: [newStatus, appointmentId]
+        });
 
         if (result.rows.length === 0) {
 
@@ -2822,9 +2904,10 @@ app.post(
 
 
 					const result = await updateAppointmentStatusRecord({
-						appointment_id: pendingStatusUpdate.appointment_id,
-						status: pendingStatusUpdate.new_status
-					});
+    appointment_id: pendingStatusUpdate.appointment_id,
+    status: pendingStatusUpdate.new_status,
+    actor: req.user
+});
 
 					pendingAppointmentStatusUpdates.delete(req.user.user_id);
 
@@ -3193,8 +3276,9 @@ app.post(
 
 							req.aiAuditOutcome = 'FAILED';
 							const result = await cancelAppointmentRecord({
-								appointment_id: pendingCancellation.appointment_id
-							});
+    appointment_id: pendingCancellation.appointment_id,
+    actor: req.user
+});
 
 							pendingAppointmentCancellations.delete(req.user.user_id);
 
@@ -3538,11 +3622,10 @@ app.post(
 
 					const rescheduleResult =
 						await rescheduleAppointmentRecord({
-							appointment_id:
-								pendingRescheduling.appointment_id,
-							appointment_date:
-								pendingRescheduling.new_appointment_date
-						});
+    appointment_id: pendingRescheduling.appointment_id,
+    appointment_date: pendingRescheduling.new_appointment_date,
+    actor: req.user
+});
 
 					pendingAppointmentReschedulings.delete(
 						req.user.user_id
@@ -4170,13 +4253,14 @@ app.post(
 							// Create appointment using shared helper
 
 							const creationResult = await createAppointmentRecord({
-                                                                        patient_id: draft.patient_id,
-                                                                        appointment_date: draft.appointment_date,
-                                                                        appointment_type: draft.appointment_type,
-                                                                        provider_id: draft.provider_id,
-                                                                        status: 'SCHEDULED',
-                                                                        reason: draft.reason
-                                                        });
+    patient_id: draft.patient_id,
+    appointment_date: draft.appointment_date,
+    appointment_type: draft.appointment_type,
+    provider_id: draft.provider_id,
+    status: 'SCHEDULED',
+    reason: draft.reason,
+    actor: req.user
+});
 
 							//req.aiAuditOutcome = 'FAILED';
 
@@ -7586,7 +7670,7 @@ app.delete(
                          WHERE appointment_id = $1
                            AND patient_id = $2
                            AND status IN ('SCHEDULED', 'CONFIRMED')
-                         RETURNING appointment_id`,
+                         RETURNING *`,
                         [appointmentId, patientId]
                     );
 
@@ -7595,6 +7679,26 @@ app.delete(
                             `Unable to cancel appointment ${appointmentId}`
                         );
                     }
+
+                    const cancelledAppointment = updateResult.rows[0];
+
+                    await recordActivityAudit({
+                        actor: req.user,
+                        actionType: 'APPOINTMENT_CANCELLED',
+                        entityType: 'appointment',
+                        entityId: cancelledAppointment.appointment_id,
+                        patientId: cancelledAppointment.patient_id,
+                        appointmentId: cancelledAppointment.appointment_id,
+                        summary: 'Appointment cancelled during patient inactivation',
+                        details: {
+                            appointment_date: cancelledAppointment.appointment_date,
+                            appointment_type: cancelledAppointment.appointment_type,
+                            provider_id: cancelledAppointment.provider_id,
+                            status: cancelledAppointment.status,
+                            duration_minutes: cancelledAppointment.duration_minutes,
+                            cancellation_reason: 'Patient inactivation'
+                        }
+                    }, client);
 
                     cancelledCount++;
                 } else {
@@ -8154,7 +8258,7 @@ app.post(
             });
         }
 
-        const result = await createAppointmentRecord(req.body);
+        const result = await createAppointmentRecord({ ...req.body, actor: req.user });
 
         return res.status(result.statusCode).json(result.body);
 
@@ -8502,8 +8606,11 @@ app.patch(
                 });
             }
 
-            const result = await pool.query(
-                `UPDATE appointments
+            const result = await runAppointmentMutationWithAudit({
+                actor: req.user,
+                actionType: 'APPOINTMENT_DURATION_CHANGED',
+                summary: 'Appointment duration changed',
+                query: `UPDATE appointments
                  SET duration_minutes = $1
                  WHERE appointment_id = $2
                    AND status NOT IN ('COMPLETED', 'NO_SHOW', 'CANCELLED')
@@ -8514,8 +8621,8 @@ app.patch(
                          AND p.is_active = TRUE
                    )
                  RETURNING *`,
-                [duration_minutes, appointmentId]
-            );
+                values: [duration_minutes, appointmentId]
+            });
 
 
 			if (result.rows.length === 0) {
@@ -8648,7 +8755,8 @@ app.patch(
         // Use shared appointment rescheduling helper
         const result = await rescheduleAppointmentRecord({
             appointment_id: appointmentId,
-            appointment_date
+            appointment_date,
+            actor: req.user
         });
 
 
@@ -8717,7 +8825,8 @@ app.patch(
 
         const result = await updateAppointmentStatusRecord({
             appointment_id: req.params.id,
-            status: req.body.status
+            status: req.body.status,
+            actor: req.user
         });
 
 
@@ -8919,8 +9028,11 @@ app.put(
             }
 
 
-			const result = await pool.query(
-				`UPDATE appointments
+			const result = await runAppointmentMutationWithAudit({
+                         actor: req.user,
+                         actionType: 'APPOINTMENT_UPDATED',
+                         summary: 'Appointment updated',
+                         query: `UPDATE appointments
 				 SET appointment_date = $1,
                                      appointment_type = $2,
                                      provider_id = $3,
@@ -8945,17 +9057,17 @@ app.put(
 						AND p.is_active = TRUE
 					)
 				 RETURNING *`,
-				[
-                                            appointment_date,
-                                            officialAppointmentType,
-                                            officialProviderId,
-                                            officialProviderName,
-                                            appointmentStatus,
-                                            reason,
-                                            duration_minutes ?? null,
-                                            appointmentId
-				]
-			);
+                         values: [
+                             appointment_date,
+                             officialAppointmentType,
+                             officialProviderId,
+                             officialProviderName,
+                             appointmentStatus,
+                             reason,
+                             duration_minutes ?? null,
+                             appointmentId
+                         ]
+                     });
 
 
 			if (result.rows.length === 0) {
@@ -9067,7 +9179,8 @@ app.patch(
         }
 
         const result = await cancelAppointmentRecord({
-            appointment_id: appointmentId
+            appointment_id: appointmentId,
+            actor: req.user
         });
 
         return res.status(result.statusCode).json(result.body);

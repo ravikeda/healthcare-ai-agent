@@ -695,6 +695,12 @@ function showAssistantScreen() {
                 <option value="">All recorded actions</option>
                 <option value="PATIENT_CREATED">Patient created</option>
                 <option value="PATIENT_UPDATED">Patient updated</option>
+                <option value="APPOINTMENT_CREATED">Appointment created</option>
+                <option value="APPOINTMENT_RESCHEDULED">Appointment rescheduled</option>
+                <option value="APPOINTMENT_CANCELLED">Appointment cancelled</option>
+                <option value="APPOINTMENT_STATUS_CHANGED">Appointment status changed</option>
+                <option value="APPOINTMENT_DURATION_CHANGED">Appointment duration changed</option>
+                <option value="APPOINTMENT_UPDATED">Appointment updated</option>
             </select>
         </label>
         <label>
@@ -3567,6 +3573,9 @@ async function showAppointmentDetails(appointmentId) {
             content.appendChild(card);
         });
 
+        await loadAppointmentManagementData();
+        renderAppointmentActions(appointment, content);
+
         status.textContent = 'Appointment details loaded successfully.';
 
     } catch (error) {
@@ -3578,6 +3587,297 @@ async function showAppointmentDetails(appointmentId) {
     }
 }
 
+function appointmentDateTimeLocal(value) {
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return '';
+    const pad = number => String(number).padStart(2, '0');
+    return parsed.getFullYear() + '-' +
+        pad(parsed.getMonth() + 1) + '-' +
+        pad(parsed.getDate()) + 'T' +
+        pad(parsed.getHours()) + ':' +
+        pad(parsed.getMinutes());
+}
+
+async function loadAppointmentManagementData() {
+    const headers = { Authorization: `Bearer ${authToken}` };
+
+    const [providerResponse, typeResponse] = await Promise.all([
+        fetch('/api/master-data/providers', { headers }),
+        fetch('/api/master-data/appointment-types', { headers })
+    ]);
+
+    if (!providerResponse.ok || !typeResponse.ok) {
+        throw new Error('Unable to load appointment management options.');
+    }
+
+    const [providerData, typeData] = await Promise.all([
+        providerResponse.json(),
+        typeResponse.json()
+    ]);
+
+    masterProviders = providerData.providers || [];
+    masterAppointmentTypes = typeData.appointment_types || [];
+}
+// Render actions only for appointments that the API permits users to change.
+function renderAppointmentActions(appointment, content) {
+    const currentStatus = String(appointment.status || '').toUpperCase();
+
+    const panel = document.createElement('section');
+    panel.className = 'appointment-actions';
+
+    const heading = document.createElement('h3');
+    heading.textContent = 'Appointment Management';
+    panel.appendChild(heading);
+
+    if (!['SCHEDULED', 'CONFIRMED'].includes(currentStatus)) {
+        const message = document.createElement('p');
+        message.className = 'appointment-actions-note';
+        message.textContent =
+            'This appointment is in a terminal status. No changes are available.';
+        panel.appendChild(message);
+        content.appendChild(panel);
+        return;
+    }
+
+    const appointmentDate = appointmentDateTimeLocal(
+        appointment.appointment_date
+    );
+
+    const currentType = String(appointment.appointment_type || '');
+    const currentProviderId = String(appointment.provider_id || '');
+
+    const typeOptions = masterAppointmentTypes
+        .filter(item => item.is_active)
+        .map(item => {
+            const value = String(item.appointment_type_name || '');
+            return `<option value="${escapeHTML(value)}" ${
+                value === currentType ? 'selected' : ''
+            }>${escapeHTML(value)}</option>`;
+        }).join('');
+
+    const providerOptions = masterProviders
+        .filter(item => item.is_active)
+        .map(item => {
+            const value = String(item.provider_id);
+            const name = [
+                item.name_prefix,
+                item.first_name,
+                item.last_name
+            ].filter(Boolean).join(' ') || item.provider_name || `Provider #${value}`;
+
+            return `<option value="${escapeHTML(value)}" ${
+                value === currentProviderId ? 'selected' : ''
+            }>${escapeHTML(name)}</option>`;
+        }).join('');
+
+    const statusOptions = currentStatus === 'SCHEDULED'
+        ? [
+            ['CONFIRMED', 'Confirmed'],
+            ['COMPLETED', 'Completed'],
+            ['NO_SHOW', 'No Show']
+        ]
+        : [
+            ['COMPLETED', 'Completed'],
+            ['NO_SHOW', 'No Show']
+        ];
+
+    const currentStatusLabel = currentStatus === 'SCHEDULED'
+        ? 'Scheduled' : 'Confirmed';
+
+    panel.innerHTML += `
+        <form id="appointmentEditForm" class="appointment-edit-card">
+            <h4>Edit Appointment</h4>
+            <p class="appointment-actions-note">
+                Update the appointment details below and save them together.
+            </p>
+
+            <div class="appointment-edit-grid">
+                <div class="form-field">
+                    <label for="appointmentEditDate">Date and Time</label>
+                    <input id="appointmentEditDate" type="datetime-local"
+                        required value="${escapeHTML(appointmentDate)}">
+                </div>
+
+                <div class="form-field">
+                    <label for="appointmentEditDuration">Duration (minutes)</label>
+                    <input id="appointmentEditDuration" type="number"
+                        min="1" max="1440" step="1" required
+                        value="${escapeHTML(String(appointment.duration_minutes || ''))}">
+                </div>
+
+                <div class="form-field">
+                    <label for="appointmentEditType">Appointment Type</label>
+                    <select id="appointmentEditType" required>
+                        <option value="">Select appointment type</option>
+                        ${typeOptions}
+                    </select>
+                </div>
+
+                <div class="form-field">
+                    <label for="appointmentEditProvider">Provider</label>
+                    <select id="appointmentEditProvider" required>
+                        <option value="">Select provider</option>
+                        ${providerOptions}
+                    </select>
+                </div>
+
+                <div class="form-field">
+                    <label for="appointmentEditStatus">Status</label>
+                    <select id="appointmentEditStatus" required>
+                        <option value="${currentStatus}" selected>Current: ${currentStatusLabel}</option>
+                        ${statusOptions.map(([value, label]) =>
+                            `<option value="${value}">${label}</option>`
+                        ).join('')}
+                    </select>
+                </div>
+
+                <div class="form-field appointment-edit-reason">
+                    <label for="appointmentEditReason">Reason</label>
+                    <input id="appointmentEditReason" type="text"
+                        maxlength="500"
+                        value="${escapeHTML(appointment.reason || '')}">
+                </div>
+            </div>
+
+            <button type="submit" class="secondary-button">
+                Save Changes
+            </button>
+        </form>
+
+        <div class="appointment-secondary-actions">
+
+            <div class="appointment-action-card appointment-cancel-card">
+                <h4>Cancel Appointment</h4>
+                <p>
+                    Cancellation is permanent for this appointment record.
+                    Only scheduled or confirmed appointments can be cancelled.
+                </p>
+                <button type="button" id="appointmentCancelButton"
+                    class="appointment-danger-button">
+                    Cancel Appointment
+                </button>
+            </div>
+        </div>
+    `;
+
+    content.appendChild(panel);
+
+    const actionStatus = document.getElementById('appointmentDetailsStatus');
+    const appointmentId = appointment.appointment_id;
+
+    async function submitMutation(url, method, body) {
+        const controls = panel.querySelectorAll('button, input, select');
+        controls.forEach(control => {
+            control.disabled = true;
+        });
+
+        actionStatus.textContent = 'Saving appointment change...';
+
+        let mutationSucceeded = false;
+
+        try {
+            const response = await fetch(url, {
+                method,
+                headers: {
+                    'Authorization': `Bearer ${authToken}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(body)
+            });
+
+            let data = {};
+            try {
+                data = await response.json();
+            } catch {
+                data = {};
+            }
+
+            if (!response.ok) {
+                throw new Error(
+                    data.message || data.error || 'Unable to update appointment.'
+                );
+            }
+
+            mutationSucceeded = true;
+            actionStatus.textContent = 'Appointment updated successfully.';
+
+        } catch (error) {
+            actionStatus.textContent = error.message;
+        }
+
+        if (mutationSucceeded) {
+            try {
+                await loadAppointments();
+                await showAppointmentDetails(appointmentId);
+            } catch (error) {
+                actionStatus.textContent =
+                    'The change was saved, but the refreshed appointment details could not be loaded. Please refresh the page.';
+            }
+        } else {
+            controls.forEach(control => {
+                control.disabled = false;
+            });
+        }
+    }
+
+    document.getElementById('appointmentEditForm')
+        .addEventListener('submit', async event => {
+            event.preventDefault();
+
+            const newDate =
+                document.getElementById('appointmentEditDate').value;
+            const appointmentType =
+                document.getElementById('appointmentEditType').value.trim();
+            const providerId = Number(
+                document.getElementById('appointmentEditProvider').value
+            );
+            const duration = Number(
+                document.getElementById('appointmentEditDuration').value
+            );
+            const reason =
+                document.getElementById('appointmentEditReason').value.trim();
+            const newStatus =
+                document.getElementById('appointmentEditStatus').value;
+
+            if (!newDate || !appointmentType || !newStatus ||
+                !Number.isSafeInteger(providerId) || providerId <= 0 ||
+                !Number.isInteger(duration) || duration < 1 || duration > 1440) {
+                actionStatus.textContent =
+                    'Enter a valid date, appointment type, provider, and duration (1–1440 minutes).';
+                return;
+            }
+
+            await submitMutation(
+                `/api/appointments/${encodeURIComponent(appointmentId)}`,
+                'PUT',
+                {
+                    appointment_date: newDate,
+                    appointment_type: appointmentType,
+                    provider_id: providerId,
+                    duration_minutes: duration,
+                    status: newStatus,
+                    reason
+                }
+            );
+        });
+
+    document.getElementById('appointmentCancelButton')
+        .addEventListener('click', async () => {
+            const confirmed = window.confirm(
+                'Are you sure you want to cancel this appointment?'
+            );
+
+            if (!confirmed) {
+                return;
+            }
+
+            await submitMutation(
+                `/api/appointments/${encodeURIComponent(appointmentId)}/cancel`,
+                'PATCH',
+                {}
+            );
+        });
+}
 // Format database date values without timezone conversion.
 function formatDate(value) {
     if (!value) {
