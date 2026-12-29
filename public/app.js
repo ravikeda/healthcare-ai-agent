@@ -3519,60 +3519,6 @@ async function showAppointmentDetails(appointmentId) {
             throw new Error('Unexpected response from the appointment details API.');
         }
 
-        const formatDateTime = (value) => {
-            if (!value) {
-                return '\u2014';
-            }
-
-            const parsed = new Date(value);
-
-            return Number.isNaN(parsed.getTime())
-                ? String(value)
-                : parsed.toLocaleString();
-        };
-
-        const patientName = [
-            appointment.first_name,
-            appointment.last_name
-        ].filter(Boolean).join(' ') ||
-            (appointment.patient_id
-                ? `Patient #${appointment.patient_id}`
-                : '\u2014');
-
-        const fields = [
-            ['Appointment ID', appointment.appointment_id],
-            ['Patient ID', appointment.patient_id],
-            ['Patient Name', patientName],
-            ['Appointment Date & Time', formatDateTime(appointment.appointment_date)],
-            ['Appointment End', formatDateTime(appointment.appointment_end)],
-            ['Appointment Type', appointment.appointment_type],
-            ['Duration', appointment.duration_minutes != null
-                ? `${appointment.duration_minutes} minutes`
-                : '\u2014'],
-            ['Provider', appointment.provider_name],
-            ['Status', appointment.status],
-            ['Reason', appointment.reason]
-        ];
-
-        fields.forEach(([labelText, value]) => {
-            const card = document.createElement('div');
-            card.className = 'patient-detail-card';
-
-            const label = document.createElement('span');
-            label.className = 'patient-detail-label';
-            label.textContent = labelText;
-
-            const fieldValue = document.createElement('strong');
-            fieldValue.className = 'patient-detail-value';
-            fieldValue.textContent = value == null || value === ''
-                ? '\u2014'
-                : String(value);
-
-            card.appendChild(label);
-            card.appendChild(fieldValue);
-            content.appendChild(card);
-        });
-
         await loadAppointmentManagementData();
         renderAppointmentActions(appointment, content);
 
@@ -3630,15 +3576,80 @@ function renderAppointmentActions(appointment, content) {
     panel.appendChild(heading);
 
     if (!['SCHEDULED', 'CONFIRMED'].includes(currentStatus)) {
+        const displayDateTime = (value) => {
+            if (!value) return '\u2014';
+            const parsed = new Date(value);
+            return Number.isNaN(parsed.getTime())
+                ? String(value)
+                : parsed.toLocaleString();
+        };
+
+        const patientName = [
+            appointment.first_name,
+            appointment.last_name
+        ].filter(Boolean).join(' ') ||
+            (appointment.patient_id
+                ? `Patient #${appointment.patient_id}`
+                : '\u2014');
+
+        const readOnlyFields = [
+            ['Appointment ID', appointment.appointment_id],
+            ['Patient ID', appointment.patient_id],
+            ['Patient Name', patientName],
+            ['Appointment Date & Time', displayDateTime(appointment.appointment_date)],
+            ['Appointment End', displayDateTime(appointment.appointment_end)],
+            ['Appointment Type', appointment.appointment_type],
+            ['Duration', appointment.duration_minutes != null
+                ? `${appointment.duration_minutes} minutes`
+                : '\u2014'],
+            ['Provider', appointment.provider_name],
+            ['Status', appointment.status],
+            ['Reason', appointment.reason]
+        ];
+
+        const detailsCard = document.createElement('div');
+        detailsCard.className = 'appointment-edit-card';
+
+        const detailsHeading = document.createElement('h4');
+        detailsHeading.textContent = 'Appointment Details';
+        detailsCard.appendChild(detailsHeading);
+
+        const detailsGrid = document.createElement('div');
+        detailsGrid.className = 'appointment-edit-grid';
+
+        readOnlyFields.forEach(([labelText, value], index) => {
+            const field = document.createElement('div');
+            field.className = 'form-field';
+
+            const label = document.createElement('label');
+            label.htmlFor = `appointmentReadOnlyField${index}`;
+            label.textContent = labelText;
+
+            const fieldValue = document.createElement('input');
+            fieldValue.id = `appointmentReadOnlyField${index}`;
+            fieldValue.type = 'text';
+            fieldValue.readOnly = true;
+            fieldValue.value = value == null || value === ''
+                ? '\u2014'
+                : String(value);
+
+            field.appendChild(label);
+            field.appendChild(fieldValue);
+            detailsGrid.appendChild(field);
+        });
+
+        detailsCard.appendChild(detailsGrid);
+        panel.appendChild(detailsCard);
+
         const message = document.createElement('p');
         message.className = 'appointment-actions-note';
         message.textContent =
             'This appointment is in a terminal status. No changes are available.';
         panel.appendChild(message);
+
         content.appendChild(panel);
         return;
     }
-
     const appointmentDate = appointmentDateTimeLocal(
         appointment.appointment_date
     );
