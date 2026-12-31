@@ -2433,3 +2433,179 @@ textarea:focus-visible {
         grid-column: auto;
     }
 }
+
+.patient-insurance-fields-panel {
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 18px;
+    margin: 12px 0 18px;
+    background: #ffffff;
+}
+
+.patient-insurance-fields-panel .patient-details-grid {
+    margin-bottom: 12px;
+}
+
+
+/* Compact Patient Insurance form layout */
+.patient-insurance-fields-panel .patient-details-grid {
+    gap: 8px 14px;
+    margin: 0 0 8px;
+}
+
+.patient-insurance-fields-panel .form-group {
+    margin-bottom: 4px;
+}
+
+.patient-insurance-fields-panel > .form-group label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+}
+
+.patient-insurance-fields-panel > .form-group input[type="checkbox"] {
+    margin: 0;
+}
+
+
+/* Final compact Patient Insurance form layout */
+.patient-insurance-fields-panel .patient-details-grid {
+    gap: 5px 12px;
+    margin: 0;
+}
+
+.patient-insurance-fields-panel .form-group {
+    margin-bottom: 2px;
+}
+
+.patient-insurance-fields-panel .patient-insurance-primary-option label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+}
+
+.patient-insurance-fields-panel .patient-insurance-primary-option input[type="checkbox"] {
+    margin: 0;
+}
+
+.patient-insurance-form-actions {
+    margin-top: 10px;
+}
+
+
+/* Consistent Patient Insurance field and button widths */
+.patient-insurance-fields-panel .patient-details-grid > .form-group {
+    min-width: 0;
+}
+
+.patient-insurance-fields-panel input:not([type="checkbox"]),
+.patient-insurance-fields-panel select {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.patient-insurance-form-actions button {
+    width: 150px;
+    min-width: 150px;
+    box-sizing: border-box;
+}
+
+
+/* Enforce matching Patient Insurance control widths */
+#patientInsuranceView .patient-insurance-fields-panel .patient-details-grid > .form-group > input:not([type="checkbox"]),
+#patientInsuranceView .patient-insurance-fields-panel .patient-details-grid > .form-group > select {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+}
+
+#patientInsuranceView .patient-insurance-form-actions {
+    display: flex !important;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 10px;
+}
+
+#patientInsuranceView .patient-insurance-form-actions button {
+    display: block !important;
+    flex: 0 0 150px !important;
+    width: 150px !important;
+    min-width: 150px !important;
+    max-width: 150px !important;
+    box-sizing: border-box !important;
+}
+
+/* Final Patient Insurance control styling */
+#patientInsuranceView #patientInsurancePatient,
+#patientInsuranceView #patientInsuranceCompany,
+#patientInsuranceView #patientInsuranceStatusSelect {
+    height: 45px !important;
+    min-height: 45px !important;
+    padding: 13px 14px !important;
+    font-family: inherit !important;
+    font-size: 15px !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 8px !important;
+    background-color: #ffffff !important;
+    color: #1e293b !important;
+    box-sizing: border-box !important;
+}
+
+#patientInsuranceView #savePatientInsuranceButton,
+#patientInsuranceView #cancelPatientInsuranceButton {
+    height: 40px !important;
+    min-height: 40px !important;
+    padding: 9px 15px !important;
+    font-family: inherit !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    line-height: 20px !important;
+    border-radius: 9px !important;
+    box-sizing: border-box !important;
+    cursor: pointer;
+}
+
+#patientInsuranceView #savePatientInsuranceButton {
+    border: 1px solid #1762c4 !important;
+    background: linear-gradient(180deg, #2378df, #1762c4) !important;
+    color: #ffffff !important;
+}
+
+#patientInsuranceView #cancelPatientInsuranceButton {
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #334155 !important;
+}
+
+/* Patient Insurance button hover and click feedback */
+#patientInsuranceView #savePatientInsuranceButton,
+#patientInsuranceView #cancelPatientInsuranceButton {
+    transition: background 0.2s ease, box-shadow 0.2s ease, transform 0.1s ease;
+}
+
+#patientInsuranceView #savePatientInsuranceButton:hover {
+    background: #124fa3 !important;
+    box-shadow: 0 2px 6px rgba(23, 98, 196, 0.3);
+}
+
+#patientInsuranceView #cancelPatientInsuranceButton:hover {
+    background: #e2e8f0 !important;
+    border-color: #94a3b8 !important;
+}
+
+#patientInsuranceView #savePatientInsuranceButton:active,
+#patientInsuranceView #cancelPatientInsuranceButton:active {
+    transform: translateY(1px);
+    box-shadow: none;
+}
+
+#patientInsuranceView #savePatientInsuranceButton:focus-visible,
+#patientInsuranceView #cancelPatientInsuranceButton:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}

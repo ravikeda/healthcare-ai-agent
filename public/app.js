@@ -28,6 +28,11 @@ let selectedAppointmentId = null;
 
 let masterProviders = [];
 let masterAppointmentTypes = [];
+let masterInsuranceCompanies = [];
+let patientInsuranceRecords = [];
+let patientInsuranceCompanies = [];
+let isLoadingPatientInsurance = false;
+let editingInsuranceCompanyIsActive = true;
 
 // Generate a conversation ID accepted by the backend.
 function createConversationId() {
@@ -134,6 +139,9 @@ function showAssistantScreen() {
                 Appointments
             </button>
             ${currentUser.role === 'admin' ? `
+            <button type="button" id="patientInsuranceTab" class="nav-tab">
+                Patient Insurance
+            </button>
                 <button type="button" id="masterDataTab" class="nav-tab">
                     Master Data
                 </button>
@@ -545,6 +553,92 @@ function showAssistantScreen() {
 </div>
         </section>
 
+        <section id="patientInsuranceView" class="app-view" hidden>
+            <div class="patients-toolbar">
+                <div>
+                    <h2>Patient Insurance</h2>
+
+                </div>
+                <div class="patients-toolbar-actions">
+                    <button type="button" id="refreshPatientInsuranceButton" class="secondary-button">Refresh</button>
+                </div>
+            </div>
+            <p id="patientInsuranceStatus" role="status" aria-live="polite"></p>
+            <section class="patient-insurance-form-panel">
+                <h3 id="patientInsuranceFormTitle">Add/Update Patient Insurance</h3>
+                <form id="patientInsuranceForm">
+                    <input type="hidden" id="patientInsuranceRecordId">
+                    <div class="patient-insurance-fields-panel">
+                    <div class="patient-details-grid">
+                        <div class="form-group">
+                            <label for="patientInsurancePatient">Patient *</label>
+                            <select id="patientInsurancePatient" name="patient_id" required>
+                                <option value="">Select patient</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsuranceCompany">Insurance Company *</label>
+                            <select id="patientInsuranceCompany" name="insurance_company" required>
+                                <option value="">Select insurance company</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsurancePlan">Plan Name</label>
+                            <input type="text" id="patientInsurancePlan" maxlength="150">
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsuranceMemberId">Member ID *</label>
+                            <input type="text" id="patientInsuranceMemberId" maxlength="100" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsuranceGroupNumber">Group Number</label>
+                            <input type="text" id="patientInsuranceGroupNumber" maxlength="100">
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsuranceCoverageStart">Coverage Start</label>
+                            <input type="date" id="patientInsuranceCoverageStart">
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsuranceCoverageEnd">Coverage End</label>
+                            <input type="date" id="patientInsuranceCoverageEnd">
+                        </div>
+                        <div class="form-group">
+                            <label for="patientInsuranceStatusSelect">Status</label>
+                            <select id="patientInsuranceStatusSelect">
+                                <option value="ACTIVE">Active</option>
+                                <option value="INACTIVE">Inactive</option>
+                            </select>
+                        </div>
+                        <div class="form-group patient-insurance-primary-option">
+                            <label><input type="checkbox" id="patientInsuranceIsPrimary"> Set as Primary</label>
+                        </div>
+                    </div>
+                    <div class="patients-toolbar-actions patient-insurance-form-actions">
+                        <button type="submit" id="savePatientInsuranceButton" class="primary-button">Add Insurance</button>
+                        <button type="button" id="cancelPatientInsuranceButton" class="secondary-button">Clear</button>
+                    </div>
+                    </div>
+                </form>
+            </section>
+            <section class="patient-insurance-records-panel">
+                <h3>Manage Insurance Records</h3>
+                <div class="patients-table-wrapper">
+                    <table class="patients-table">
+                        <thead>
+                            <tr>
+                                <th>Patient</th><th>Insurance Company</th><th>Plan</th>
+                                <th>Member ID</th><th>Coverage Period</th><th>Primary</th>
+                                <th>Status</th><th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="patientInsuranceTableBody">
+                            <tr><td colspan="8">Insurance records have not been loaded.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p id="patientInsuranceRecordCount" class="records-count" aria-live="polite"></p>
+            </section>
+        </section>
         <section id="masterDataView" class="app-view" hidden>
             <div class="patients-toolbar">
                 <div>
@@ -671,6 +765,49 @@ function showAssistantScreen() {
                             </tr>
                         </thead>
                         <tbody id="appointmentTypeMasterTableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+            <section class="add-patient-section">
+                <h3>Insurance Companies</h3>
+                <form id="insuranceCompanyMasterForm">
+                    <input type="hidden" id="insuranceCompanyMasterId">
+                    <div class="add-patient-grid">
+                        <div class="form-field">
+                            <label for="insuranceCompanyMasterName">Company Name *</label>
+                            <input type="text" id="insuranceCompanyMasterName" maxlength="150" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="insuranceCompanyMasterPhone">Phone</label>
+                            <input type="tel" id="insuranceCompanyMasterPhone" maxlength="30">
+                        </div>
+                        <div class="form-field">
+                            <label for="insuranceCompanyMasterWebsite">Website</label>
+                            <input type="url" id="insuranceCompanyMasterWebsite" maxlength="255">
+                        </div>
+                        <div class="form-field">
+                            <label for="insuranceCompanyMasterAddress">Address</label>
+                            <input type="text" id="insuranceCompanyMasterAddress" maxlength="2000">
+                        </div>
+                    </div>
+                    <button type="submit" id="saveInsuranceCompanyMasterButton" class="login-button">Add Insurance Company</button>
+                    <button type="button" id="cancelInsuranceCompanyMasterButton" class="secondary-button">Clear</button>
+                </form>
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Company Name</th>
+                                <th>Phone</th>
+                                <th>Website</th>
+                                <th>Address</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="insuranceCompanyMasterTableBody">
+                            <tr><td colspan="6">Loading insurance companies...</td></tr>
+                        </tbody>
                     </table>
                 </div>
             </section>
@@ -804,6 +941,20 @@ function showAssistantScreen() {
 
     document.getElementById('appointmentsTab')
         .addEventListener('click', () => switchView('appointments'));
+    document.getElementById('patientInsuranceTab')
+        .addEventListener('click', () => switchView('patientInsurance'));
+
+    document.getElementById('refreshPatientInsuranceButton')
+        .addEventListener('click', loadPatientInsurance);
+
+    document.getElementById('patientInsuranceForm')
+        .addEventListener('submit', savePatientInsurance);
+
+    document.getElementById('cancelPatientInsuranceButton')
+        .addEventListener('click', resetPatientInsuranceForm);
+
+    document.getElementById('patientInsuranceTableBody')
+        .addEventListener('click', handlePatientInsuranceAction);
 
     const inactivePatientsTab =
         document.getElementById('inactivePatientsTab');
@@ -888,6 +1039,15 @@ function showAssistantScreen() {
 
         document.getElementById('appointmentTypeMasterTableBody')
             .addEventListener('click', handleAppointmentTypeMasterAction);
+
+        document.getElementById('insuranceCompanyMasterForm')
+            .addEventListener('submit', saveInsuranceCompanyMaster);
+
+        document.getElementById('cancelInsuranceCompanyMasterButton')
+            .addEventListener('click', resetInsuranceCompanyMasterForm);
+
+        document.getElementById('insuranceCompanyMasterTableBody')
+            .addEventListener('click', handleInsuranceCompanyMasterAction);
     }
 
     document.getElementById('refreshAppointmentsButton')
@@ -1018,6 +1178,7 @@ function switchView(view) {
     const assistantView = document.getElementById('assistantView');
     const patientsView = document.getElementById('patientsView');
     const appointmentsView = document.getElementById('appointmentsView');
+    const patientInsuranceView = document.getElementById('patientInsuranceView');
     const inactivePatientsView =
         document.getElementById('inactivePatientsView');
     const masterDataView = document.getElementById('masterDataView');
@@ -1028,6 +1189,7 @@ function switchView(view) {
     const assistantTab = document.getElementById('assistantTab');
     const patientsTab = document.getElementById('patientsTab');
     const appointmentsTab = document.getElementById('appointmentsTab');
+    const patientInsuranceTab = document.getElementById('patientInsuranceTab');
     const inactivePatientsNavTab =
         document.getElementById('inactivePatientsTab');
     const masterDataTab = document.getElementById('masterDataTab');
@@ -1035,6 +1197,7 @@ function switchView(view) {
     assistantView.hidden = view !== 'assistant';
     patientsView.hidden = view !== 'patients';
     appointmentsView.hidden = view !== 'appointments';
+    patientInsuranceView.hidden = view !== 'patientInsurance';
     if (inactivePatientsView) {
         inactivePatientsView.hidden = view !== 'inactivePatients';
     }
@@ -1056,6 +1219,7 @@ function switchView(view) {
         'active',
         view === 'appointments' || view === 'appointmentDetails'
     );
+    patientInsuranceTab.classList.toggle('active', view === 'patientInsurance');
 
     if (inactivePatientsNavTab) {
         inactivePatientsNavTab.classList.toggle(
@@ -1082,6 +1246,10 @@ function switchView(view) {
     }
     if (view === 'appointments' && appointments.length === 0) {
         loadAppointments();
+    }
+
+    if (view === 'patientInsurance') {
+        loadPatientInsurance();
     }
 
     if (view === 'masterData' && currentUser?.role === 'admin') {
@@ -1952,6 +2120,541 @@ function renderPatients() {
 
 
 // Populate appointment patient choices from the authorized patient list.
+function populatePatientInsuranceOptions() {
+    const patientSelect =
+        document.getElementById('patientInsurancePatient');
+
+    const companySelect =
+        document.getElementById('patientInsuranceCompany');
+
+    patientSelect.replaceChildren();
+    companySelect.replaceChildren();
+
+    const patientPlaceholder = document.createElement('option');
+    patientPlaceholder.value = '';
+    patientPlaceholder.textContent = patients.length
+        ? 'Select patient'
+        : 'No authorized active patients available';
+
+    patientSelect.appendChild(patientPlaceholder);
+    patientSelect.disabled = patients.length === 0;
+
+    patients.forEach((patient) => {
+        const option = document.createElement('option');
+        option.value = String(patient.patient_id);
+        option.textContent =
+            `${patient.first_name} ${patient.last_name} (ID: ${patient.patient_id})`;
+        patientSelect.appendChild(option);
+    });
+
+    const companyPlaceholder = document.createElement('option');
+    companyPlaceholder.value = '';
+    companyPlaceholder.textContent = patientInsuranceCompanies.length
+        ? 'Select insurance company'
+        : 'No active insurance companies available';
+
+    companySelect.appendChild(companyPlaceholder);
+
+    patientInsuranceCompanies.forEach((company) => {
+        const option = document.createElement('option');
+        option.value = String(company.insurance_company_id);
+        option.textContent = company.company_name;
+        companySelect.appendChild(option);
+    });
+}
+
+
+// Load insurance companies and records using authenticated APIs.
+async function loadPatientInsurance() {
+    if (!authToken || isLoadingPatientInsurance) {
+        return;
+    }
+
+    isLoadingPatientInsurance = true;
+
+    const status = document.getElementById('patientInsuranceStatus');
+    const refreshButton =
+        document.getElementById('refreshPatientInsuranceButton');
+
+    status.textContent = 'Loading patient insurance records...';
+    refreshButton.disabled = true;
+
+    try {
+        if (patients.length === 0) {
+            await loadPatients();
+        }
+
+        const headers = {
+            Authorization: `Bearer ${authToken}`
+        };
+
+        const [companiesResponse, recordsResponse] = await Promise.all([
+            fetch('/api/patient-insurance/companies', {
+                method: 'GET',
+                headers
+            }),
+            fetch('/api/patient-insurance', {
+                method: 'GET',
+                headers
+            })
+        ]);
+
+        const [companies, records] = await Promise.all([
+            companiesResponse.json(),
+            recordsResponse.json()
+        ]);
+
+        if (!companiesResponse.ok) {
+            throw new Error(
+                companies.message ||
+                companies.error ||
+                'Unable to load insurance companies.'
+            );
+        }
+
+        if (!recordsResponse.ok) {
+            throw new Error(
+                records.message ||
+                records.error ||
+                'Unable to load patient insurance records.'
+            );
+        }
+
+        if (!Array.isArray(companies) || !Array.isArray(records)) {
+            throw new Error('Unexpected response from the insurance API.');
+        }
+
+        patientInsuranceCompanies = companies;
+        patientInsuranceRecords = records;
+
+        populatePatientInsuranceOptions();
+        renderPatientInsuranceRecords();
+
+        status.textContent = '';
+    } catch (error) {
+        console.error('Patient insurance loading error:', error);
+
+        status.textContent =
+            error.message || 'Unable to load patient insurance records.';
+
+        const body =
+            document.getElementById('patientInsuranceTableBody');
+
+        body.replaceChildren();
+
+
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 8;
+        cell.textContent = 'Unable to load insurance records.';
+        row.appendChild(cell);
+        body.appendChild(row);
+    } finally {
+        isLoadingPatientInsurance = false;
+        refreshButton.disabled = false;
+    }
+}
+
+
+// Render insurance records without exposing complete member IDs.
+function renderPatientInsuranceRecords() {
+    const body =
+        document.getElementById('patientInsuranceTableBody');
+
+    body.replaceChildren();
+
+    const recordCount = patientInsuranceRecords.length;
+    const recordCountElement =
+        document.getElementById('patientInsuranceRecordCount');
+
+    if (recordCountElement) {
+        recordCountElement.textContent = recordCount === 0
+            ? 'Showing 0 of 0 records'
+            : `Showing 1â€“${recordCount} of ${recordCount} records`;
+    }
+
+    if (patientInsuranceRecords.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 8;
+        cell.textContent = 'No insurance records found.';
+        row.appendChild(cell);
+        body.appendChild(row);
+        return;
+    }
+
+    patientInsuranceRecords.forEach((record) => {
+        const row = document.createElement('tr');
+
+        const memberId = String(record.member_id || '');
+        const maskedMemberId = memberId.length > 4
+            ? `${'*'.repeat(memberId.length - 4)}${memberId.slice(-4)}`
+            : '*'.repeat(memberId.length);
+
+        const coveragePeriod = [
+            formatDateOnly(record.coverage_start),
+            formatDateOnly(record.coverage_end)
+        ].filter(Boolean).join(' - ') || 'Not specified';
+
+        const values = [
+            `${record.first_name || ''} ${record.last_name || ''} (ID: ${record.patient_id})`,
+            record.insurance_company,
+            record.plan_name || '',
+            maskedMemberId,
+            coveragePeriod,
+            record.is_primary ? 'Yes' : 'No',
+            record.status
+        ];
+
+        values.forEach((value) => {
+            const cell = document.createElement('td');
+            cell.textContent = value == null ? '' : String(value);
+            row.appendChild(cell);
+        });
+
+        const actionsCell = document.createElement('td');
+
+        const editButton = document.createElement('button');
+        editButton.type = 'button';
+        editButton.className = 'secondary-button';
+        editButton.textContent = 'Edit';
+        editButton.dataset.insuranceAction = 'edit';
+        editButton.dataset.insuranceId = String(record.insurance_id);
+        actionsCell.appendChild(editButton);
+
+        if (String(record.status).toUpperCase() !== 'INACTIVE') {
+            const deactivateButton = document.createElement('button');
+            deactivateButton.type = 'button';
+            deactivateButton.className = 'secondary-button';
+            deactivateButton.textContent = 'Deactivate';
+            deactivateButton.dataset.insuranceAction = 'deactivate';
+            deactivateButton.dataset.insuranceId =
+                String(record.insurance_id);
+
+            actionsCell.appendChild(deactivateButton);
+        }
+
+        row.appendChild(actionsCell);
+        body.appendChild(row);
+    });
+}
+
+
+// Reset the Patient Insurance form.
+function resetPatientInsuranceForm() {
+    const companySelect =
+        document.getElementById('patientInsuranceCompany');
+
+    [...companySelect.options].forEach(option => {
+        if (option.value.startsWith('legacy:')) {
+            option.remove();
+        }
+    });
+
+    document.getElementById('patientInsuranceForm').reset();
+
+    document.getElementById('patientInsuranceRecordId').value = '';
+    document.getElementById('patientInsuranceStatusSelect').value = 'ACTIVE';
+    document.getElementById('patientInsuranceIsPrimary').checked = false;
+
+    document.getElementById('patientInsuranceFormTitle').textContent =
+        'Add/Update Patient Insurance';
+
+    document.getElementById('savePatientInsuranceButton').textContent =
+        'Add Insurance';
+}
+
+
+// Save a new insurance record or update an existing one.
+async function savePatientInsurance(event) {
+    event.preventDefault();
+
+    if (!authToken) {
+        return;
+    }
+
+    const status = document.getElementById('patientInsuranceStatus');
+    const saveButton =
+        document.getElementById('savePatientInsuranceButton');
+
+    const recordId =
+        document.getElementById('patientInsuranceRecordId').value;
+
+    const patientId =
+        Number(document.getElementById('patientInsurancePatient').value);
+
+    const selectedCompanyValue =
+        document.getElementById('patientInsuranceCompany').value;
+    const isLegacyCompany = selectedCompanyValue.startsWith('legacy:');
+    const insuranceCompanyId = isLegacyCompany
+        ? null
+        : Number(selectedCompanyValue);
+    const selectedCompany = patientInsuranceCompanies.find(
+        company => String(company.insurance_company_id) === selectedCompanyValue
+    );
+    const insuranceCompany = isLegacyCompany
+        ? selectedCompanyValue.slice(7)
+        : selectedCompany?.company_name;
+
+    const memberId =
+        document.getElementById('patientInsuranceMemberId').value.trim();
+
+    if (!Number.isSafeInteger(patientId) || patientId <= 0 ||
+        !memberId ||
+        (isLegacyCompany && !recordId) ||
+        (!isLegacyCompany &&
+            (!Number.isSafeInteger(insuranceCompanyId) ||
+             insuranceCompanyId <= 0))) {
+        status.textContent =
+            'Select a valid patient and insurance company, and enter a member ID.';
+        return;
+    }
+
+    const payload = {
+        patient_id: patientId,
+        insurance_company_id: insuranceCompanyId,
+        insurance_company: insuranceCompany,
+        plan_name: document.getElementById('patientInsurancePlan').value.trim(),
+        member_id: memberId,
+        group_number:
+            document.getElementById('patientInsuranceGroupNumber').value.trim(),
+        coverage_start:
+            document.getElementById('patientInsuranceCoverageStart').value || null,
+        coverage_end:
+            document.getElementById('patientInsuranceCoverageEnd').value || null,
+        is_primary:
+            document.getElementById('patientInsuranceIsPrimary').checked,
+        status:
+            document.getElementById('patientInsuranceStatusSelect').value
+    };
+
+    saveButton.disabled = true;
+    status.textContent = recordId
+        ? 'Updating insurance record...'
+        : 'Registering insurance coverage...';
+
+    try {
+        const response = await fetch(
+            recordId
+                ? `/api/patient-insurance/${encodeURIComponent(recordId)}`
+                : '/api/patient-insurance',
+            {
+                method: recordId ? 'PUT' : 'POST',
+                headers: {
+                    Authorization: `Bearer ${authToken}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(payload)
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.message ||
+                data.error ||
+                'Unable to save patient insurance.'
+            );
+        }
+
+        const successMessage = recordId
+            ? 'Patient insurance updated successfully.'
+            : 'Patient insurance registered successfully.';
+
+        resetPatientInsuranceForm();
+        await loadPatientInsurance();
+
+        status.textContent = successMessage;
+    } catch (error) {
+        console.error('Patient insurance save error:', error);
+        status.textContent =
+            error.message || 'Unable to save patient insurance.';
+    } finally {
+        saveButton.disabled = false;
+    }
+}
+
+
+// Retrieve a complete authorized insurance record for editing.
+async function editPatientInsuranceRecord(recordId) {
+    const status = document.getElementById('patientInsuranceStatus');
+
+    status.textContent = 'Loading insurance record for editing...';
+
+    try {
+        const response = await fetch(
+            `/api/patient-insurance/${encodeURIComponent(recordId)}`,
+            {
+                headers: {
+                    Authorization: `Bearer ${authToken}`
+                }
+            }
+        );
+
+        const record = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                record.message ||
+                record.error ||
+                'Unable to retrieve insurance record.'
+            );
+        }
+
+        const patientSelect =
+            document.getElementById('patientInsurancePatient');
+
+        const companySelect =
+            document.getElementById('patientInsuranceCompany');
+
+        const patientValue = String(record.patient_id);
+
+        if (![...patientSelect.options].some(
+            option => option.value === patientValue
+        )) {
+            const option = document.createElement('option');
+            option.value = patientValue;
+            option.textContent = `Patient ID ${patientValue}`;
+            patientSelect.appendChild(option);
+        }
+
+        const companyValue = record.insurance_company || '';
+        const companyId = record.insurance_company_id;
+
+        const companySelectValue = companyId !== null && companyId !== undefined
+            ? String(companyId)
+            : `legacy:${companyValue}`;
+
+        if (![...companySelect.options].some(
+            option => option.value === companySelectValue
+        )) {
+            const option = document.createElement('option');
+            option.value = companySelectValue;
+            option.textContent = companyValue + ' (existing coverage)';
+            companySelect.appendChild(option);
+        }
+
+        document.getElementById('patientInsuranceRecordId').value =
+            record.insurance_id;
+
+        patientSelect.value = patientValue;
+        companySelect.value = companySelectValue;
+
+        document.getElementById('patientInsurancePlan').value =
+            record.plan_name || '';
+
+        document.getElementById('patientInsuranceMemberId').value =
+            record.member_id || '';
+
+        document.getElementById('patientInsuranceGroupNumber').value =
+            record.group_number || '';
+
+        document.getElementById('patientInsuranceCoverageStart').value =
+            record.coverage_start
+                ? String(record.coverage_start).slice(0, 10)
+                : '';
+
+        document.getElementById('patientInsuranceCoverageEnd').value =
+            record.coverage_end
+                ? String(record.coverage_end).slice(0, 10)
+                : '';
+
+        document.getElementById('patientInsuranceStatusSelect').value =
+            record.status || 'ACTIVE';
+
+        document.getElementById('patientInsuranceIsPrimary').checked =
+            Boolean(record.is_primary);
+
+        document.getElementById('patientInsuranceFormTitle').textContent =
+            'Edit Patient Insurance';
+
+        document.getElementById('savePatientInsuranceButton').textContent =
+            'Update Insurance';
+
+        status.textContent =
+            'Insurance record loaded. Review and save your changes.';
+    } catch (error) {
+        console.error('Patient insurance edit error:', error);
+        status.textContent =
+            error.message || 'Unable to load insurance record.';
+    }
+}
+
+
+// Deactivate an insurance record without deleting its history.
+async function deactivatePatientInsurance(recordId, button) {
+    if (!confirm(
+        'Deactivate this insurance record? The historical record will be retained.'
+    )) {
+        return;
+    }
+
+    const status = document.getElementById('patientInsuranceStatus');
+
+    button.disabled = true;
+    status.textContent = 'Deactivating insurance record...';
+
+    try {
+        const response = await fetch(
+            `/api/patient-insurance/${encodeURIComponent(recordId)}`,
+            {
+                method: 'DELETE',
+                headers: {
+                    Authorization: `Bearer ${authToken}`
+                }
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.message ||
+                data.error ||
+                'Unable to deactivate insurance record.'
+            );
+        }
+
+        await loadPatientInsurance();
+
+        status.textContent =
+            'Patient insurance deactivated successfully.';
+    } catch (error) {
+        console.error('Patient insurance deactivation error:', error);
+        status.textContent =
+            error.message || 'Unable to deactivate insurance record.';
+        button.disabled = false;
+    }
+}
+
+
+// Handle edit and deactivate actions in the insurance table.
+function handlePatientInsuranceAction(event) {
+    const button = event.target.closest(
+        'button[data-insurance-action]'
+    );
+
+    if (!button) {
+        return;
+    }
+
+    const recordId = button.dataset.insuranceId;
+
+    if (!recordId) {
+        return;
+    }
+
+    if (button.dataset.insuranceAction === 'edit') {
+        editPatientInsuranceRecord(recordId);
+    } else if (button.dataset.insuranceAction === 'deactivate') {
+        deactivatePatientInsurance(recordId, button);
+    }
+}
+
+
+// Populate appointment patient choices from the authorized patient list.
+
 function populateAppointmentPatients() {
     const select = document.getElementById('newAppointmentPatient');
 
@@ -2156,6 +2859,64 @@ async function loadMasterData() {
             typeBody.appendChild(row);
         });
 
+        try {
+            const insuranceResponse = await fetch(
+                '/api/master-data/insurance-companies?include_inactive=true',
+                { headers }
+            );
+
+            if (!insuranceResponse.ok) {
+                throw new Error('Unable to retrieve insurance companies.');
+            }
+
+            const insuranceData = await insuranceResponse.json();
+            masterInsuranceCompanies = insuranceData.insurance_companies || [];
+
+            const insuranceBody =
+                document.getElementById('insuranceCompanyMasterTableBody');
+
+            insuranceBody.replaceChildren();
+
+            if (masterInsuranceCompanies.length === 0) {
+                insuranceBody.innerHTML =
+                    '<tr><td colspan="6">No insurance companies found.</td></tr>';
+            } else {
+                masterInsuranceCompanies.forEach((company) => {
+                    const row = document.createElement('tr');
+
+                    row.innerHTML = `
+                        <td>${escapeHTML(company.company_name || '')}</td>
+                        <td>${escapeHTML(company.phone || '')}</td>
+                        <td>${escapeHTML(company.website || '')}</td>
+                        <td>${escapeHTML(company.address || '')}</td>
+                        <td>${company.is_active ? 'Active' : 'Inactive'}</td>
+                        <td>
+                            <button type="button" class="secondary-button"
+                                data-insurance-edit="${company.insurance_company_id}">
+                                Edit
+                            </button>
+                            <button type="button" class="secondary-button"
+                                data-insurance-toggle="${company.insurance_company_id}">
+                                ${company.is_active ? 'Deactivate' : 'Activate'}
+                            </button>
+                        </td>
+                    `;
+
+                    insuranceBody.appendChild(row);
+                });
+            }
+        } catch (insuranceError) {
+            console.error('Insurance company loading error:', insuranceError);
+            masterInsuranceCompanies = [];
+
+            const insuranceBody =
+                document.getElementById('insuranceCompanyMasterTableBody');
+
+            if (insuranceBody) {
+                insuranceBody.innerHTML =
+                    '<tr><td colspan="6">Unable to load insurance companies.</td></tr>';
+            }
+        }
         status.textContent = 'Master data loaded successfully.';
 
     } catch (error) {
@@ -2446,6 +3207,155 @@ async function handleAppointmentTypeMasterAction(event) {
     }
 }
 
+
+// Insurance Company Master
+// ------------------------------------------------------------
+
+function resetInsuranceCompanyMasterForm() {
+    document.getElementById('insuranceCompanyMasterForm').reset();
+
+    document.getElementById('insuranceCompanyMasterId').value = '';
+
+    editingInsuranceCompanyIsActive = true;
+
+    document.getElementById('saveInsuranceCompanyMasterButton').textContent =
+        'Add Insurance Company';
+}
+
+async function saveInsuranceCompanyMaster(event) {
+    event.preventDefault();
+
+    const status = document.getElementById('masterDataStatus');
+    const id = document.getElementById('insuranceCompanyMasterId').value;
+
+    const payload = {
+        company_name: document.getElementById('insuranceCompanyMasterName').value.trim(),
+        phone: document.getElementById('insuranceCompanyMasterPhone').value.trim(),
+        website: document.getElementById('insuranceCompanyMasterWebsite').value.trim(),
+        address: document.getElementById('insuranceCompanyMasterAddress').value.trim()
+    };
+
+    if (id) {
+        payload.is_active = editingInsuranceCompanyIsActive;
+    }
+
+    try {
+        const response = await fetch(
+            id
+                ? `/api/master-data/insurance-companies/${id}`
+                : '/api/master-data/insurance-companies',
+            {
+                method: id ? 'PUT' : 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${authToken}`
+                },
+                body: JSON.stringify(payload)
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.message || 'Unable to save insurance company.'
+            );
+        }
+
+        resetInsuranceCompanyMasterForm();
+        await loadMasterData();
+
+        status.textContent =
+            data.message || 'Insurance company saved successfully.';
+
+    } catch (error) {
+        console.error('Insurance company save error:', error);
+        status.textContent = error.message;
+    }
+}
+
+async function handleInsuranceCompanyMasterAction(event) {
+    const editButton = event.target.closest('[data-insurance-edit]');
+    const toggleButton = event.target.closest('[data-insurance-toggle]');
+
+    if (editButton) {
+        const company = masterInsuranceCompanies.find(
+            item =>
+                String(item.insurance_company_id) === editButton.dataset.insuranceEdit
+        );
+
+        if (!company) return;
+
+        document.getElementById('insuranceCompanyMasterId').value =
+            company.insurance_company_id;
+
+        document.getElementById('insuranceCompanyMasterName').value =
+            company.company_name || '';
+
+        document.getElementById('insuranceCompanyMasterPhone').value =
+            company.phone || '';
+
+        document.getElementById('insuranceCompanyMasterWebsite').value =
+            company.website || '';
+
+        document.getElementById('insuranceCompanyMasterAddress').value =
+            company.address || '';
+
+        editingInsuranceCompanyIsActive = company.is_active;
+
+        document.getElementById('saveInsuranceCompanyMasterButton').textContent =
+            'Update Insurance Company';
+
+        return;
+    }
+
+    if (toggleButton) {
+        const company = masterInsuranceCompanies.find(
+            item =>
+                String(item.insurance_company_id) === toggleButton.dataset.insuranceToggle
+        );
+
+        if (!company) return;
+
+        try {
+            const response = await fetch(
+                `/api/master-data/insurance-companies/${company.insurance_company_id}`,
+                {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${authToken}`
+                    },
+                    body: JSON.stringify({
+                        company_name: company.company_name,
+                        phone: company.phone || '',
+                        website: company.website || '',
+                        address: company.address || '',
+                        is_active: !company.is_active
+                    })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(
+                    data.message || 'Unable to update insurance company status.'
+                );
+            }
+
+            document.getElementById('masterDataStatus').textContent =
+                data.message || 'Insurance company status updated.';
+
+            await loadMasterData();
+
+        } catch (error) {
+            console.error('Insurance company status error:', error);
+            document.getElementById('masterDataStatus').textContent =
+                error.message;
+        }
+    }
+}
 
 // Submit a new appointment to the protected appointments API.
 async function submitNewAppointment(event) {

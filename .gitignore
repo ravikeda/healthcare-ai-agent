@@ -37,3 +37,6 @@ Thumbs.db
 gemini-test.mjs
 
 *.ai-chat-backup
+
+!migrations/20261230_create_insurance_companies.sql
+!migrations/20261230_link_patient_insurance_to_master.sql

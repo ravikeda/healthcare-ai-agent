@@ -6981,6 +6981,234 @@ app.post(
 // RBAC TEST API 1 - ADMIN ONLY
 // ==========================================
 
+// MASTER DATA API - INSURANCE COMPANIES
+// ==========================================
+
+app.get(
+    '/api/master-data/insurance-companies',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const includeInactive = req.query.include_inactive === 'true';
+
+            const result = await pool.query(
+                `SELECT insurance_company_id, company_name, phone,
+                        website, address, is_active
+                 FROM public.insurance_companies
+                 WHERE ($1::boolean = TRUE OR is_active = TRUE)
+                 ORDER BY company_name ASC`,
+                [includeInactive]
+            );
+
+            res.status(200).json({
+                success: true,
+                insurance_companies: result.rows
+            });
+        } catch (error) {
+            console.error('Get insurance companies error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to retrieve insurance companies'
+            });
+        }
+    }
+);
+
+app.post(
+    '/api/master-data/insurance-companies',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const { company_name, phone, website, address } = req.body || {};
+
+            if (
+                typeof company_name !== 'string' ||
+                !company_name.trim() ||
+                company_name.trim().length > 150
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Company name is required and must not exceed 150 characters.'
+                });
+            }
+
+            const optionalFields = [
+                ['phone', phone, 30],
+                ['website', website, 255],
+                ['address', address, 2000]
+            ];
+
+            for (const [field, value, maxLength] of optionalFields) {
+                if (
+                    value !== undefined &&
+                    value !== null &&
+                    typeof value !== 'string'
+                ) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field} must be text.`
+                    });
+                }
+
+                if (typeof value === 'string' && value.trim().length > maxLength) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field} must not exceed ${maxLength} characters.`
+                    });
+                }
+            }
+
+            const result = await pool.query(
+                `INSERT INTO public.insurance_companies
+                    (company_name, phone, website, address)
+                 VALUES ($1, $2, $3, $4)
+                 RETURNING insurance_company_id, company_name,
+                           phone, website, address, is_active`,
+                [
+                    company_name.trim(),
+                    phone?.trim() || null,
+                    website?.trim() || null,
+                    address?.trim() || null
+                ]
+            );
+
+            res.status(201).json({
+                success: true,
+                message: 'Insurance company created successfully.',
+                insurance_company: result.rows[0]
+            });
+        } catch (error) {
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'An insurance company with this name already exists.'
+                });
+            }
+
+            console.error('Create insurance company error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to create insurance company.'
+            });
+        }
+    }
+);
+
+app.put(
+    '/api/master-data/insurance-companies/:id',
+    authenticateToken,
+    authorizeRoles('admin'),
+    async (req, res) => {
+        try {
+            const companyId = Number(req.params.id);
+
+            if (!Number.isSafeInteger(companyId) || companyId <= 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid insurance company ID.'
+                });
+            }
+
+            const { company_name, phone, website, address, is_active } =
+                req.body || {};
+
+            if (
+                typeof company_name !== 'string' ||
+                !company_name.trim() ||
+                company_name.trim().length > 150
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Company name is required and must not exceed 150 characters.'
+                });
+            }
+
+            const optionalFields = [
+                ['phone', phone, 30],
+                ['website', website, 255],
+                ['address', address, 2000]
+            ];
+
+            for (const [field, value, maxLength] of optionalFields) {
+                if (
+                    value !== undefined &&
+                    value !== null &&
+                    typeof value !== 'string'
+                ) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field} must be text.`
+                    });
+                }
+
+                if (typeof value === 'string' && value.trim().length > maxLength) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field} must not exceed ${maxLength} characters.`
+                    });
+                }
+            }
+
+            if (is_active !== undefined && typeof is_active !== 'boolean') {
+                return res.status(400).json({
+                    success: false,
+                    message: 'is_active must be true or false.'
+                });
+            }
+
+            const result = await pool.query(
+                `UPDATE public.insurance_companies
+                 SET company_name = $1,
+                     phone = $2,
+                     website = $3,
+                     address = $4,
+                     is_active = COALESCE($5, is_active),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE insurance_company_id = $6
+                 RETURNING insurance_company_id, company_name,
+                           phone, website, address, is_active`,
+                [
+                    company_name.trim(),
+                    phone?.trim() || null,
+                    website?.trim() || null,
+                    address?.trim() || null,
+                    is_active ?? null,
+                    companyId
+                ]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Insurance company not found.'
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: 'Insurance company updated successfully.',
+                insurance_company: result.rows[0]
+            });
+        } catch (error) {
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'An insurance company with this name already exists.'
+                });
+            }
+
+            console.error('Update insurance company error:', error);
+            res.status(500).json({
+                success: false,
+                message: 'Unable to update insurance company.'
+            });
+        }
+    }
+);
+
+
 app.get(
     '/auth/admin-test',
     authenticateToken,
@@ -9223,32 +9451,307 @@ app.patch(
 // PATIENT INSURANCE APIs
 // ======================================
 
-// Register patient insurance
-app.post('/api/patient-insurance', async (req, res) => {
-    try {
-        const {
-            patient_id,
-            insurance_company,
-            plan_name,
-            member_id,
-            group_number,
-            coverage_start,
-            coverage_end,
-            is_primary,
-            status
-        } = req.body;
+// Active insurance company lookup for authorized clinical users.
+// Keep this route before /:id.
+app.get(
+    '/api/patient-insurance/companies',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const result = await pool.query(
+                `SELECT insurance_company_id, company_name
+                 FROM public.insurance_companies
+                 WHERE is_active = TRUE
+                 ORDER BY company_name ASC`
+            );
 
-        // Validate required fields
-        if (!patient_id || !insurance_company || !member_id) {
-            return res.status(400).json({
-                error: 'patient_id, insurance_company and member_id are required'
+            return res.json(result.rows);
+        } catch (error) {
+            console.error('Patient insurance company lookup error:', error);
+            return res.status(500).json({
+                error: 'Unable to retrieve insurance companies'
             });
         }
+    }
+);
 
-        const result = await pool.query(
-            `INSERT INTO patient_insurance
-            (
+// Register insurance for an accessible active patient.
+// New records must reference an active Insurance Master company.
+app.post(
+    '/api/patient-insurance',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const {
                 patient_id,
+                insurance_company_id,
+                plan_name,
+                member_id,
+                group_number,
+                coverage_start,
+                coverage_end,
+                is_primary,
+                status
+            } = req.body;
+
+            const patientId = Number(patient_id);
+            const companyId = Number(insurance_company_id);
+            const normalizedStatus = status || 'ACTIVE';
+
+            if (
+                !Number.isSafeInteger(patientId) ||
+                patientId <= 0 ||
+                !Number.isSafeInteger(companyId) ||
+                companyId <= 0 ||
+                typeof member_id !== 'string' ||
+                !member_id.trim()
+            ) {
+                return res.status(400).json({
+                    error: 'A valid patient_id, insurance_company_id and member_id are required'
+                });
+            }
+
+            if (
+                member_id.trim().length > 100 ||
+                (plan_name != null &&
+                    (typeof plan_name !== 'string' || plan_name.length > 150)) ||
+                (group_number != null &&
+                    (typeof group_number !== 'string' || group_number.length > 100)) ||
+                (is_primary !== undefined && typeof is_primary !== 'boolean') ||
+                !['ACTIVE', 'INACTIVE'].includes(normalizedStatus)
+            ) {
+                return res.status(400).json({
+                    error: 'One or more insurance fields have invalid values'
+                });
+            }
+
+            const validDate = (value) => {
+                if (value == null || value === '') {
+                    return true;
+                }
+
+                if (
+                    typeof value !== 'string' ||
+                    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+                ) {
+                    return false;
+                }
+
+                const date = new Date(`${value}T00:00:00.000Z`);
+                return !Number.isNaN(date.getTime()) &&
+                    date.toISOString().slice(0, 10) === value;
+            };
+
+            if (
+                !validDate(coverage_start) ||
+                !validDate(coverage_end) ||
+                (coverage_start && coverage_end &&
+                    coverage_end < coverage_start)
+            ) {
+                return res.status(400).json({
+                    error: 'Coverage dates are invalid or the end date precedes the start date'
+                });
+            }
+
+            const result = await pool.query(
+                `INSERT INTO patient_insurance
+                (
+                    patient_id,
+                    insurance_company_id,
+                    insurance_company,
+                    plan_name,
+                    member_id,
+                    group_number,
+                    coverage_start,
+                    coverage_end,
+                    is_primary,
+                    status
+                )
+                SELECT
+                    p.patient_id,
+                    c.insurance_company_id,
+                    c.company_name,
+                    $3,
+                    $4,
+                    $5,
+                    $6,
+                    $7,
+                    $8,
+                    $9
+                FROM patients p
+                CROSS JOIN public.insurance_companies c
+                WHERE p.patient_id = $1
+                  AND c.insurance_company_id = $2
+                  AND c.is_active = TRUE
+                  AND p.is_active = TRUE
+                  AND (
+                      $10 = 'admin'
+                      OR EXISTS (
+                          SELECT 1
+                          FROM patient_user_assignments a
+                          WHERE a.patient_id = p.patient_id
+                            AND a.user_id = $11
+                            AND a.assignment_role = $10
+                            AND a.is_active = TRUE
+                      )
+                  )
+                RETURNING *`,
+                [
+                    patientId,
+                    companyId,
+                    plan_name || null,
+                    member_id.trim(),
+                    group_number || null,
+                    coverage_start || null,
+                    coverage_end || null,
+                    is_primary ?? false,
+                    normalizedStatus,
+                    req.user.role,
+                    req.user.user_id
+                ]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    error: 'Active patient or active insurance company not found'
+                });
+            }
+
+            return res.status(201).json({
+                message: 'Patient insurance registered successfully',
+                insurance: result.rows[0]
+            });
+        } catch (error) {
+            console.error('Patient insurance registration error:', error);
+            return res.status(500).json({
+                error: 'Patient insurance registration failed'
+            });
+        }
+    }
+);// Retrieve only insurance records for patients the current user can access.
+app.get(
+    '/api/patient-insurance',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const result = await pool.query(
+                `SELECT
+                    i.insurance_id,
+                    i.patient_id,
+                    p.first_name,
+                    p.last_name,
+                    i.insurance_company_id,
+                    i.insurance_company,
+                    i.plan_name,
+                    i.member_id,
+                    i.group_number,
+                    i.coverage_start,
+                    i.coverage_end,
+                    i.is_primary,
+                    i.status,
+                    i.created_at
+                 FROM patient_insurance i
+                 JOIN patients p
+                   ON i.patient_id = p.patient_id
+                 WHERE p.is_active = TRUE
+                   AND (
+                       $1 = 'admin'
+                       OR EXISTS (
+                           SELECT 1
+                           FROM patient_user_assignments a
+                           WHERE a.patient_id = p.patient_id
+                             AND a.user_id = $2
+                             AND a.assignment_role = $1
+                             AND a.is_active = TRUE
+                       )
+                   )
+                 ORDER BY i.insurance_id`,
+                [req.user.role, req.user.user_id]
+            );
+
+            return res.json(result.rows);
+        } catch (error) {
+            console.error('Patient insurance list error:', error);
+            return res.status(500).json({
+                error: 'Unable to retrieve patient insurance'
+            });
+        }
+    }
+);
+
+// Retrieve one insurance record only when its patient is accessible.
+app.get(
+    '/api/patient-insurance/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const insuranceId = Number(req.params.id);
+
+            if (!Number.isSafeInteger(insuranceId) || insuranceId <= 0) {
+                return res.status(404).json({
+                    message: 'Patient insurance record not found'
+                });
+            }
+
+            const result = await pool.query(
+                `SELECT i.*
+                 FROM patient_insurance i
+                 JOIN patients p
+                   ON p.patient_id = i.patient_id
+                 WHERE i.insurance_id = $1
+                   AND p.is_active = TRUE
+                   AND (
+                       $2 = 'admin'
+                       OR EXISTS (
+                           SELECT 1
+                           FROM patient_user_assignments a
+                           WHERE a.patient_id = p.patient_id
+                             AND a.user_id = $3
+                             AND a.assignment_role = $2
+                             AND a.is_active = TRUE
+                       )
+                   )`,
+                [insuranceId, req.user.role, req.user.user_id]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    message: 'Patient insurance record not found'
+                });
+            }
+
+            return res.json(result.rows[0]);
+        } catch (error) {
+            console.error('Patient insurance detail error:', error);
+            return res.status(500).json({
+                error: 'Unable to retrieve patient insurance'
+            });
+        }
+    }
+);
+
+// Update an insurance record only if the linked patient remains accessible.
+app.put(
+    '/api/patient-insurance/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const insuranceId = Number(req.params.id);
+
+            if (!Number.isSafeInteger(insuranceId) || insuranceId <= 0) {
+                return res.status(404).json({
+                    message: 'Patient insurance record not found'
+                });
+            }
+
+            const {
+                patient_id,
+                insurance_company_id,
                 insurance_company,
                 plan_name,
                 member_id,
@@ -9257,220 +9760,258 @@ app.post('/api/patient-insurance', async (req, res) => {
                 coverage_end,
                 is_primary,
                 status
-            )
-            SELECT
-                patient_id, $2, $3, $4, $5, $6, $7, $8, $9
-            FROM patients
-            WHERE patient_id = $1
-            AND is_active = TRUE
-            RETURNING *`,
-            [
-                patient_id,
-                insurance_company,
-                plan_name,
-                member_id,
-                group_number,
-                coverage_start,
-                coverage_end,
-                is_primary ?? false,
-                status || 'ACTIVE'
-            ]
-        );
+            } = req.body;
 
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                error: 'Active patient not found'
+            const patientId = Number(patient_id);
+            const companyId =
+                insurance_company_id === null ||
+                insurance_company_id === undefined
+                    ? null
+                    : Number(insurance_company_id);
+
+            if (!Number.isSafeInteger(patientId) || patientId <= 0) {
+                return res.status(400).json({
+                    error: 'A valid patient_id is required'
+                });
+            }
+
+            if (
+                companyId !== null &&
+                (!Number.isSafeInteger(companyId) || companyId <= 0)
+            ) {
+                return res.status(400).json({
+                    error: 'A valid insurance_company_id is required'
+                });
+            }
+
+            if (typeof member_id !== 'string' || !member_id.trim()) {
+                return res.status(400).json({
+                    error: 'member_id is required'
+                });
+            }
+
+            const normalizedStatus = status || 'ACTIVE';
+
+            if (
+                member_id.trim().length > 100 ||
+                (plan_name != null &&
+                    (typeof plan_name !== 'string' || plan_name.length > 150)) ||
+                (group_number != null &&
+                    (typeof group_number !== 'string' || group_number.length > 100)) ||
+                (is_primary !== undefined && typeof is_primary !== 'boolean') ||
+                !['ACTIVE', 'INACTIVE'].includes(normalizedStatus)
+            ) {
+                return res.status(400).json({
+                    error: 'Invalid patient insurance field values'
+                });
+            }
+
+            const validDate = (value) => {
+                if (value == null || value === '') return true;
+                if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+                const date = new Date(`${value}T00:00:00.000Z`);
+                return !Number.isNaN(date.getTime()) &&
+                    date.toISOString().slice(0, 10) === value;
+            };
+
+            if (
+                !validDate(coverage_start) ||
+                !validDate(coverage_end) ||
+                (coverage_start && coverage_end &&
+                    coverage_end < coverage_start)
+            ) {
+                return res.status(400).json({
+                    error: 'Invalid coverage dates'
+                });
+            }
+
+            let companyName;
+
+            if (companyId !== null) {
+                const companyResult = await pool.query(
+                    `SELECT company_name
+                     FROM public.insurance_companies
+                     WHERE insurance_company_id = $1`,
+                    [companyId]
+                );
+
+                if (companyResult.rows.length === 0) {
+                    return res.status(400).json({
+                        error: 'An active insurance company is required'
+                    });
+                }
+
+                companyName = companyResult.rows[0].company_name;
+            } else {
+                if (
+                    typeof insurance_company !== 'string' ||
+                    !insurance_company.trim()
+                ) {
+                    return res.status(400).json({
+                        error: 'insurance_company is required for legacy records'
+                    });
+                }
+
+                companyName = insurance_company.trim();
+            }
+
+            const result = await pool.query(
+                `UPDATE patient_insurance i
+                 SET patient_id = $1,
+                     insurance_company_id =
+                         CASE WHEN $2::INTEGER IS NULL
+                              THEN i.insurance_company_id ELSE $2 END,
+                     insurance_company =
+                         CASE WHEN $2::INTEGER IS NULL
+                              THEN i.insurance_company ELSE $3 END,
+                     plan_name = $4,
+                     member_id = $5,
+                     group_number = $6,
+                     coverage_start = $7,
+                     coverage_end = $8,
+                     is_primary = $9,
+                     status = $10
+                 FROM patients p
+                 WHERE i.insurance_id = $11
+                   AND p.patient_id = $1
+                   AND p.is_active = TRUE
+                   AND (
+                       ($2::INTEGER IS NOT NULL AND EXISTS (
+                           SELECT 1
+                           FROM public.insurance_companies c
+                           WHERE c.insurance_company_id = $2
+                             AND (
+                                 c.is_active = TRUE
+                                 OR i.insurance_company_id = $2
+                             )
+                       ))
+                       OR (
+                           $2::INTEGER IS NULL
+                           AND i.insurance_company_id IS NULL
+                           AND i.insurance_company = $3
+                       )
+                   )
+                   AND EXISTS (
+                       SELECT 1
+                       FROM patients old_patient
+                       WHERE old_patient.patient_id = i.patient_id
+                         AND old_patient.is_active = TRUE
+                         AND (
+                             $12 = 'admin'
+                             OR EXISTS (
+                                 SELECT 1
+                                 FROM patient_user_assignments current_access
+                                 WHERE current_access.patient_id = old_patient.patient_id
+                                   AND current_access.user_id = $13
+                                   AND current_access.assignment_role = $12
+                                   AND current_access.is_active = TRUE
+                             )
+                         )
+                   )
+                   AND (
+                       $12 = 'admin'
+                       OR EXISTS (
+                           SELECT 1
+                           FROM patient_user_assignments new_access
+                           WHERE new_access.patient_id = p.patient_id
+                             AND new_access.user_id = $13
+                             AND new_access.assignment_role = $12
+                             AND new_access.is_active = TRUE
+                       )
+                   )
+                 RETURNING i.*`,
+                [
+                    patientId,
+                    companyId,
+                    companyName,
+                    plan_name || null,
+                    member_id.trim(),
+                    group_number || null,
+                    coverage_start || null,
+                    coverage_end || null,
+                    is_primary ?? false,
+                    status || 'ACTIVE',
+                    insuranceId,
+                    req.user.role,
+                    req.user.user_id
+                ]
+            );
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    message: 'Patient insurance record not found'
+                });
+            }
+
+            return res.json({
+                message: 'Patient insurance updated successfully',
+                insurance: result.rows[0]
+            });
+        } catch (error) {
+            console.error('Patient insurance update error:', error);
+            return res.status(500).json({
+                error: 'Patient insurance update failed'
             });
         }
-
-        res.status(201).json({
-            message: 'Patient insurance registered successfully',
-            insurance: result.rows[0]
-        });
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({
-            error: 'Patient insurance registration failed'
-        });
     }
-});
+);
+// Deactivate an insurance record only if the linked patient is accessible.
+app.delete(
+    '/api/patient-insurance/:id',
+    authenticateToken,
+    authorizeRoles('admin', 'doctor', 'nurse'),
+    async (req, res) => {
+        try {
+            const insuranceId = Number(req.params.id);
 
+            if (!Number.isSafeInteger(insuranceId) || insuranceId <= 0) {
+                return res.status(404).json({
+                    message: 'Active patient insurance record not found'
+                });
+            }
 
+            const result = await pool.query(
+                `UPDATE patient_insurance i
+                 SET status = 'INACTIVE'
+                 FROM patients p
+                 WHERE i.insurance_id = $1
+                   AND i.patient_id = p.patient_id
+                   AND p.is_active = TRUE
+                   AND i.status <> 'INACTIVE'
+                   AND (
+                       $2 = 'admin'
+                       OR EXISTS (
+                           SELECT 1
+                           FROM patient_user_assignments a
+                           WHERE a.patient_id = p.patient_id
+                             AND a.user_id = $3
+                             AND a.assignment_role = $2
+                             AND a.is_active = TRUE
+                       )
+                   )
+                 RETURNING i.*`,
+                [insuranceId, req.user.role, req.user.user_id]
+            );
 
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    message: 'Active patient insurance record not found'
+                });
+            }
 
-// Start - Patient Insurance 
-// GET all patient insurance records
-app.get('/api/patient-insurance', async (req, res) => {
-    try {
-        const result = await pool.query(
-            `SELECT
-                i.insurance_id,
-                i.patient_id,
-                p.first_name,
-                p.last_name,
-                i.insurance_company,
-                i.plan_name,
-                i.member_id,
-                i.group_number,
-                i.coverage_start,
-                i.coverage_end,
-                i.is_primary,
-                i.status,
-                i.created_at
-             FROM patient_insurance i
-             JOIN patients p
-                ON i.patient_id = p.patient_id
-             ORDER BY i.insurance_id`
-        );
-
-        res.json(result.rows);
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({
-            error: 'Unable to retrieve patient insurance'
-        });
-    }
-});
-
-
-
-
-
-
-//
-
-// GET one patient insurance record
-app.get('/api/patient-insurance/:id', async (req, res) => {
-    try {
-        const result = await pool.query(
-            `SELECT *
-             FROM patient_insurance
-             WHERE insurance_id = $1`,
-            [req.params.id]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: 'Patient insurance record not found'
+            return res.json({
+                message: 'Patient insurance deactivated successfully',
+                insurance: result.rows[0]
+            });
+        } catch (error) {
+            console.error('Patient insurance deactivation error:', error);
+            return res.status(500).json({
+                error: 'Patient insurance deactivation failed'
             });
         }
-
-        res.json(result.rows[0]);
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({
-            error: 'Unable to retrieve patient insurance'
-        });
     }
-});
+);
 
-
-
-
-
-
-// Update patient insurance
-app.put('/api/patient-insurance/:id', async (req, res) => {
-    try {
-        const {
-            insurance_company,
-            plan_name,
-            member_id,
-            group_number,
-            coverage_start,
-            coverage_end,
-            is_primary,
-            status
-        } = req.body;
-
-        const result = await pool.query(
-            `UPDATE patient_insurance
-             SET insurance_company = $1,
-                 plan_name = $2,
-                 member_id = $3,
-                 group_number = $4,
-                 coverage_start = $5,
-                 coverage_end = $6,
-                 is_primary = $7,
-                 status = $8
-             WHERE insurance_id = $9
-             RETURNING *`,
-            [
-                insurance_company,
-                plan_name,
-                member_id,
-                group_number,
-                coverage_start,
-                coverage_end,
-                is_primary,
-                status,
-                req.params.id
-            ]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: 'Patient insurance record not found'
-            });
-        }
-
-        res.json({
-            message: 'Patient insurance updated successfully',
-            insurance: result.rows[0]
-        });
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({
-            error: 'Patient insurance update failed'
-        });
-    }
-});
-
-
-
-
-// Delete (deactivate) patient insurance
-app.delete('/api/patient-insurance/:id', async (req, res) => {
-    try {
-        const result = await pool.query(
-            `UPDATE patient_insurance
-             SET status = 'INACTIVE'
-             WHERE insurance_id = $1
-             AND status <> 'INACTIVE'
-             RETURNING *`,
-            [req.params.id]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: 'Active patient insurance record not found'
-            });
-        }
-
-        res.json({
-            message: 'Patient insurance deactivated successfully',
-            insurance: result.rows[0]
-        });
-
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({
-            error: 'Patient insurance deactivation failed'
-        });
-    }
-});
-
-
-
-
-
-
-
-// ======================================
 // PATIENT MEDICATION APIs
 // ======================================
 
