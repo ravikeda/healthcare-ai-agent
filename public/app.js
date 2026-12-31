@@ -142,9 +142,17 @@ function showAssistantScreen() {
             <button type="button" id="patientInsuranceTab" class="nav-tab">
                 Patient Insurance
             </button>
-                <button type="button" id="masterDataTab" class="nav-tab">
-                    Master Data
-                </button>
+            <div class="master-data-nav-group">
+                <button type="button" id="masterDataTab" class="nav-tab"
+                        aria-expanded="false" aria-controls="masterDataSubmenu">
+                        Master Data
+                    </button>
+                    <div id="masterDataSubmenu" class="master-data-submenu" hidden>
+                        <button type="button" id="providersMasterTab" class="nav-tab">Providers</button>
+                        <button type="button" id="appointmentTypesMasterTab" class="nav-tab">Appointment Types</button>
+                        <button type="button" id="insuranceCompaniesMasterTab" class="nav-tab">Insurance Companies</button>
+                    </div>
+                </div>
             ` : ''}
 
             ${currentUser.role === 'admin' ? `
@@ -653,7 +661,9 @@ function showAssistantScreen() {
 
             <p id="masterDataStatus" class="patients-status" role="status"></p>
 
-            <section class="add-patient-section">
+
+            <div id="providersMasterScreen">
+                <section class="add-patient-section">
                 <h3>Provider Master</h3>
 
                 <form id="providerMasterForm">
@@ -721,8 +731,11 @@ function showAssistantScreen() {
                     </table>
                 </div>
             </section>
+                </div>
 
-            <section class="add-patient-section">
+
+            <div id="appointmentTypesMasterScreen" hidden>
+                <section class="add-patient-section">
                 <h3>Appointment Type Master</h3>
 
                 <form id="appointmentTypeMasterForm">
@@ -768,7 +781,10 @@ function showAssistantScreen() {
                     </table>
                 </div>
             </section>
-            <section class="add-patient-section">
+                </div>
+
+            <div id="insuranceCompaniesMasterScreen" hidden>
+                <section class="add-patient-section">
                 <h3>Insurance Companies</h3>
                 <form id="insuranceCompanyMasterForm">
                     <input type="hidden" id="insuranceCompanyMasterId">
@@ -811,6 +827,7 @@ function showAssistantScreen() {
                     </table>
                 </div>
             </section>
+                </div>
         </section>
 
         <section id="activityAuditView" class="app-view" hidden>
@@ -1015,9 +1032,23 @@ function showAssistantScreen() {
     const masterDataTab = document.getElementById('masterDataTab');
 
     if (masterDataTab && currentUser?.role === 'admin') {
+        const masterDataSubmenu = document.getElementById('masterDataSubmenu');
+
         masterDataTab.addEventListener('click', () => {
-            switchView('masterData');
+            const isExpanded =
+                masterDataTab.getAttribute('aria-expanded') === 'true';
+            masterDataTab.setAttribute('aria-expanded', String(!isExpanded));
+            masterDataSubmenu.hidden = isExpanded;
         });
+
+        document.getElementById('providersMasterTab')
+            .addEventListener('click', () => switchView('providersMaster'));
+
+        document.getElementById('appointmentTypesMasterTab')
+            .addEventListener('click', () => switchView('appointmentTypesMaster'));
+
+        document.getElementById('insuranceCompaniesMasterTab')
+            .addEventListener('click', () => switchView('insuranceCompaniesMaster'));
 
         document.getElementById('refreshMasterDataButton')
             .addEventListener('click', loadMasterData);
@@ -1147,7 +1178,10 @@ function showAssistantScreen() {
         .addEventListener('submit', submitNewPatient);
 
     document.getElementById('patientDetailsBackButton')
-        .addEventListener('click', () => switchView('patients'));
+        .addEventListener('click', async () => {
+            switchView('patients');
+            await loadPatients();
+        });
 
     document.getElementById('appointmentDetailsBackButton')
         .addEventListener('click', () => switchView('appointments'));
@@ -1175,6 +1209,12 @@ function showAssistantScreen() {
 
 // Switch between application screens without destroying either screen.
 function switchView(view) {
+    const isMasterDataView = [
+        'providersMaster',
+        'appointmentTypesMaster',
+        'insuranceCompaniesMaster'
+    ].includes(view);
+
     const assistantView = document.getElementById('assistantView');
     const patientsView = document.getElementById('patientsView');
     const appointmentsView = document.getElementById('appointmentsView');
@@ -1182,6 +1222,10 @@ function switchView(view) {
     const inactivePatientsView =
         document.getElementById('inactivePatientsView');
     const masterDataView = document.getElementById('masterDataView');
+    const providersMasterScreen = document.getElementById('providersMasterScreen');
+    const appointmentTypesMasterScreen = document.getElementById('appointmentTypesMasterScreen');
+    const insuranceCompaniesMasterScreen = document.getElementById('insuranceCompaniesMasterScreen');
+    const masterDataSubmenu = document.getElementById('masterDataSubmenu');
     const activityAuditView = document.getElementById('activityAuditView');
     const patientDetailsView = document.getElementById('patientDetailsView');
     const appointmentDetailsView = document.getElementById('appointmentDetailsView');
@@ -1193,6 +1237,9 @@ function switchView(view) {
     const inactivePatientsNavTab =
         document.getElementById('inactivePatientsTab');
     const masterDataTab = document.getElementById('masterDataTab');
+    const providersMasterTab = document.getElementById('providersMasterTab');
+    const appointmentTypesMasterTab = document.getElementById('appointmentTypesMasterTab');
+    const insuranceCompaniesMasterTab = document.getElementById('insuranceCompaniesMasterTab');
 
     assistantView.hidden = view !== 'assistant';
     patientsView.hidden = view !== 'patients';
@@ -1201,7 +1248,16 @@ function switchView(view) {
     if (inactivePatientsView) {
         inactivePatientsView.hidden = view !== 'inactivePatients';
     }
-    masterDataView.hidden = view !== 'masterData';
+    masterDataView.hidden = !isMasterDataView;
+    if (providersMasterScreen) {
+        providersMasterScreen.hidden = view !== 'providersMaster';
+    }
+    if (appointmentTypesMasterScreen) {
+        appointmentTypesMasterScreen.hidden = view !== 'appointmentTypesMaster';
+    }
+    if (insuranceCompaniesMasterScreen) {
+        insuranceCompaniesMasterScreen.hidden = view !== 'insuranceCompaniesMaster';
+    }
     if (activityAuditView) {
         activityAuditView.hidden = view !== 'activityAudit';
     }
@@ -1229,8 +1285,27 @@ function switchView(view) {
     }
 
     if (masterDataTab) {
-        masterDataTab.classList.toggle('active', view === 'masterData');
+        masterDataTab.classList.toggle('active', isMasterDataView);
     }
+
+    if (providersMasterTab) {
+        providersMasterTab.classList.toggle('active', view === 'providersMaster');
+    }
+    if (appointmentTypesMasterTab) {
+        appointmentTypesMasterTab.classList.toggle('active', view === 'appointmentTypesMaster');
+    }
+    if (insuranceCompaniesMasterTab) {
+        insuranceCompaniesMasterTab.classList.toggle('active', view === 'insuranceCompaniesMaster');
+    }
+
+    if (masterDataSubmenu && isMasterDataView) {
+        masterDataSubmenu.hidden = true;
+        if (masterDataTab) {
+            masterDataTab.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+
 
     const activityAuditNavTab = document.getElementById('activityAuditTab');
     if (activityAuditNavTab) {
@@ -1252,7 +1327,7 @@ function switchView(view) {
         loadPatientInsurance();
     }
 
-    if (view === 'masterData' && currentUser?.role === 'admin') {
+    if (isMasterDataView && currentUser?.role === 'admin') {
         loadMasterData();
     }
 

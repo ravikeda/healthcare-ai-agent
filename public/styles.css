@@ -854,6 +854,53 @@ body {
     color: var(--ui-blue-dark);
 }
 
+/* Master Data expandable navigation */
+.master-data-nav-group {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+}
+
+.master-data-submenu {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    min-width: 205px;
+    padding: 8px;
+    gap: 4px;
+    border: 1px solid var(--ui-line);
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .14);
+}
+
+.master-data-submenu[hidden] {
+    display: none !important;
+}
+
+.master-data-submenu .nav-tab {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+    border-bottom: 0;
+    border-radius: 7px;
+}
+
+@media (max-width: 640px) {
+    .master-data-nav-group {
+        flex-shrink: 0;
+    }
+
+    .master-data-submenu {
+        left: 0;
+        max-width: min(85vw, 240px);
+    }
+}
+
 .app-view {
     min-width: 0;
     animation: ui-view-in .18s ease-out;
@@ -1236,7 +1283,8 @@ textarea:focus-visible {
         min-width: 0;
     }
     .app-navigation {
-        overflow-x: auto;
+        overflow: visible;
+        flex-wrap: wrap;
         gap: 2px;
         margin-bottom: 18px;
     }
