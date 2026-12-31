@@ -1872,6 +1872,63 @@ const AI_AGENT_TOOL_DECLARATIONS = [
                 }
             }
         }
+    },
+    {
+        name: 'get_patient_summary',
+        description: 'Summarize active patients the authenticated user is authorized to access, including gender breakdown. Admins may also see the inactive patient count.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {}
+        }
+    },
+    {
+        name: 'get_appointment_summary',
+        description: 'Summarize appointments visible to the authenticated user within an inclusive date range, grouped by status, provider, and appointment type. An optional status filter may be applied.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                from_date: {
+                    type: 'string',
+                    description: 'Start date in YYYY-MM-DD format'
+                },
+                to_date: {
+                    type: 'string',
+                    description: 'End date in YYYY-MM-DD format'
+                },
+                status: {
+                    type: 'string',
+                    enum: ['SCHEDULED', 'CONFIRMED', 'COMPLETED', 'NO_SHOW', 'CANCELLED'],
+                    description: 'Optional appointment status filter'
+                }
+            },
+            required: ['from_date', 'to_date']
+        }
+    },
+    {
+        name: 'get_master_data_summary',
+        description: 'Summarize active providers by specialty and list active appointment types with their default durations. Admins may also see inactive totals.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {}
+        }
+    },
+    {
+        name: 'get_practice_overview',
+        description: 'Provide a combined practice overview with authorized patient totals, appointment summaries for a date range, and provider and appointment-type master data.',
+        parametersJsonSchema: {
+            type: 'object',
+            properties: {
+                from_date: {
+                    type: 'string',
+                    description: 'Appointment summary start date in YYYY-MM-DD format'
+                },
+                to_date: {
+                    type: 'string',
+                    description: 'Appointment summary end date in YYYY-MM-DD format'
+                }
+            },
+            required: ['from_date', 'to_date']
+        }
     }	
 	
 	
@@ -2161,6 +2218,298 @@ const AI_AGENT_TOOL_HANDLERS = {
         };
     },
 
+    // Aggregate patient summary; respects the existing patient assignment rules.
+    async get_patient_summary(args, user) {
+
+        if (!user || !['admin', 'doctor', 'nurse'].includes(user.role)) {
+            throw new Error('Access denied. Authorized healthcare role required.');
+        }
+
+        const userId = Number(user.user_id);
+        if (!Number.isSafeInteger(userId) || userId <= 0) {
+            throw new Error('A valid authenticated user is required.');
+        }
+
+        const genderResult = await pool.query(
+            `SELECT
+                COALESCE(NULLIF(BTRIM(p.gender), ''), 'Unknown / not recorded') AS gender,
+                COUNT(*)::int AS count
+             FROM patients p
+             WHERE p.is_active = TRUE
+               AND (
+                    $1::text = 'admin'
+                    OR EXISTS (
+                        SELECT 1
+                        FROM patient_user_assignments a
+                        WHERE a.patient_id = p.patient_id
+                          AND a.user_id = $2
+                          AND a.assignment_role = $1
+                          AND a.is_active = TRUE
+                    )
+               )
+             GROUP BY COALESCE(NULLIF(BTRIM(p.gender), ''), 'Unknown / not recorded')
+             ORDER BY gender`,
+            [user.role, userId]
+        );
+
+        const genderBreakdown = genderResult.rows.map(row => ({
+            gender: row.gender,
+            count: Number(row.count)
+        }));
+
+        const result = {
+            active_patient_count: genderBreakdown.reduce(
+                (total, row) => total + row.count, 0
+            ),
+            gender_breakdown: genderBreakdown
+        };
+
+        if (user.role === 'admin') {
+            const inactiveResult = await pool.query(
+                `SELECT COUNT(*)::int AS count
+                 FROM patients
+                 WHERE is_active = FALSE`
+            );
+            result.inactive_patient_count =
+                Number(inactiveResult.rows[0]?.count || 0);
+        }
+
+        return result;
+    },
+
+    // Aggregate appointment summary; no patient-identifying information is returned.
+    async get_appointment_summary(args, user) {
+
+        if (!user || !['admin', 'doctor', 'nurse'].includes(user.role)) {
+            throw new Error('Access denied. Authorized healthcare role required.');
+        }
+
+        const userId = Number(user.user_id);
+        if (!Number.isSafeInteger(userId) || userId <= 0) {
+            throw new Error('A valid authenticated user is required.');
+        }
+
+        const fromDate = args.from_date;
+        const toDate = args.to_date;
+
+        function parseSummaryDate(value) {
+            if (
+                typeof value !== 'string' ||
+                !/^\d{4}-\d{2}-\d{2}$/.test(value)
+            ) {
+                return null;
+            }
+
+            const parsed = new Date(`${value}T00:00:00.000Z`);
+            if (
+                Number.isNaN(parsed.getTime()) ||
+                parsed.toISOString().slice(0, 10) !== value
+            ) {
+                return null;
+            }
+
+            return parsed;
+        }
+
+        const from = parseSummaryDate(fromDate);
+        const to = parseSummaryDate(toDate);
+
+        if (!from || !to) {
+            throw new Error('Valid from_date and to_date values in YYYY-MM-DD format are required.');
+        }
+
+        const daySpan = (to.getTime() - from.getTime()) / 86400000;
+
+        if (daySpan < 0 || daySpan > 365) {
+            throw new Error('The appointment date range must be chronological and no longer than 366 days.');
+        }
+
+        const allowedStatuses = [
+            'SCHEDULED',
+            'CONFIRMED',
+            'COMPLETED',
+            'NO_SHOW',
+            'CANCELLED'
+        ];
+
+        const status = args.status === undefined || args.status === null
+            ? null
+            : String(args.status).toUpperCase();
+
+        if (status && !allowedStatuses.includes(status)) {
+            throw new Error('Invalid appointment status.');
+        }
+
+        const params = [
+            fromDate,
+            toDate,
+            status,
+            user.role,
+            userId
+        ];
+
+        const accessFilter = `
+            FROM appointments a
+            INNER JOIN patients p
+                ON p.patient_id = a.patient_id
+               AND p.is_active = TRUE
+            WHERE a.appointment_date >= $1::date
+              AND a.appointment_date < ($2::date + INTERVAL '1 day')
+              AND ($3::text IS NULL OR a.status = $3)
+              AND (
+                    $4::text = 'admin'
+                    OR EXISTS (
+                        SELECT 1
+                        FROM patient_user_assignments assignment
+                        WHERE assignment.patient_id = p.patient_id
+                          AND assignment.user_id = $5
+                          AND assignment.assignment_role = $4
+                          AND assignment.is_active = TRUE
+                    )
+              )
+        `;
+
+        const [statusResult, providerResult, typeResult] = await Promise.all([
+            pool.query(
+                `SELECT a.status, COUNT(*)::int AS count
+                 ${accessFilter}
+                 GROUP BY a.status
+                 ORDER BY a.status`,
+                params
+            ),
+            pool.query(
+                `SELECT
+                    COALESCE(NULLIF(BTRIM(a.provider_name), ''), 'Unassigned') AS provider,
+                    COUNT(*)::int AS count
+                 ${accessFilter}
+                 GROUP BY COALESCE(NULLIF(BTRIM(a.provider_name), ''), 'Unassigned')
+                 ORDER BY provider`,
+                params
+            ),
+            pool.query(
+                `SELECT
+                    COALESCE(NULLIF(BTRIM(a.appointment_type), ''), 'Unspecified') AS appointment_type,
+                    COUNT(*)::int AS count
+                 ${accessFilter}
+                 GROUP BY COALESCE(NULLIF(BTRIM(a.appointment_type), ''), 'Unspecified')
+                 ORDER BY appointment_type`,
+                params
+            )
+        ]);
+
+        const byStatus = statusResult.rows.map(row => ({
+            status: row.status,
+            count: Number(row.count)
+        }));
+
+        return {
+            from_date: fromDate,
+            to_date: toDate,
+            status_filter: status,
+            total_appointments: byStatus.reduce(
+                (total, row) => total + row.count, 0
+            ),
+            by_status: byStatus,
+            by_provider: providerResult.rows.map(row => ({
+                provider: row.provider,
+                count: Number(row.count)
+            })),
+            by_appointment_type: typeResult.rows.map(row => ({
+                appointment_type: row.appointment_type,
+                count: Number(row.count)
+            }))
+        };
+    },
+
+    // Read-only provider and appointment-type master data summary.
+    async get_master_data_summary(args, user) {
+
+        if (!user || !['admin', 'doctor', 'nurse'].includes(user.role)) {
+            throw new Error('Access denied. Authorized healthcare role required.');
+        }
+
+        const [providerResult, typeResult] = await Promise.all([
+            pool.query(
+                `SELECT
+                    COALESCE(NULLIF(BTRIM(specialty), ''), 'Not specified') AS specialty,
+                    COUNT(*)::int AS count
+                 FROM provider_master
+                 WHERE is_active = TRUE
+                 GROUP BY COALESCE(NULLIF(BTRIM(specialty), ''), 'Not specified')
+                 ORDER BY specialty`
+            ),
+            pool.query(
+                `SELECT
+                    appointment_type_name,
+                    default_duration_minutes,
+                    description
+                 FROM appointment_type_master
+                 WHERE is_active = TRUE
+                 ORDER BY appointment_type_name ASC`
+            )
+        ]);
+
+        const result = {
+            active_provider_count: providerResult.rows.reduce(
+                (total, row) => total + Number(row.count), 0
+            ),
+            providers_by_specialty: providerResult.rows.map(row => ({
+                specialty: row.specialty,
+                count: Number(row.count)
+            })),
+            active_appointment_type_count: typeResult.rows.length,
+            appointment_types: typeResult.rows.map(row => ({
+                appointment_type_name: row.appointment_type_name,
+                default_duration_minutes: row.default_duration_minutes,
+                description: row.description
+            }))
+        };
+
+        if (user.role === 'admin') {
+            const [inactiveProviders, inactiveTypes] = await Promise.all([
+                pool.query(
+                    `SELECT COUNT(*)::int AS count
+                     FROM provider_master
+                     WHERE is_active = FALSE`
+                ),
+                pool.query(
+                    `SELECT COUNT(*)::int AS count
+                     FROM appointment_type_master
+                     WHERE is_active = FALSE`
+                )
+            ]);
+
+            result.inactive_provider_count =
+                Number(inactiveProviders.rows[0]?.count || 0);
+            result.inactive_appointment_type_count =
+                Number(inactiveTypes.rows[0]?.count || 0);
+        }
+
+        return result;
+    },
+
+    // Combined read-only overview using the same authorization-aware summaries.
+    async get_practice_overview(args, user) {
+
+        if (!user || !['admin', 'doctor', 'nurse'].includes(user.role)) {
+            throw new Error('Access denied. Authorized healthcare role required.');
+        }
+
+        const [patients, appointments, masterData] = await Promise.all([
+            AI_AGENT_TOOL_HANDLERS.get_patient_summary({}, user),
+            AI_AGENT_TOOL_HANDLERS.get_appointment_summary({
+                from_date: args.from_date,
+                to_date: args.to_date
+            }, user),
+            AI_AGENT_TOOL_HANDLERS.get_master_data_summary({}, user)
+        ]);
+
+        return {
+            patients,
+            appointments,
+            master_data: masterData
+        };
+    },
     // Tool 4: Get appointment by ID
 	async get_appointment_by_id(args, user) {
 
@@ -2329,12 +2678,18 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
         config: {
             systemInstruction:
                 'You are a healthcare application assistant. ' +
-                'Use the available functions when patient, appointment, or provider ' +
-                'database information is requested. Never invent patient, appointment, ' +
-                'or provider information. Do not provide medical diagnoses ' +
-                'or treatment instructions. Request only the minimum information ' +
-                'needed to perform a lookup.',
-
+                'Use the available functions whenever patient, appointment, provider, ' +
+                'appointment type, or practice-wide database information is requested. ' +
+                'Use get_patient_summary for authorized patient totals and gender breakdowns. ' +
+                'Use get_appointment_summary for appointment totals and breakdowns by status, ' +
+                'provider, and appointment type within a requested date range. ' +
+                'Use get_master_data_summary for active providers by specialty and active ' +
+                'appointment types with default durations. Use get_practice_overview for ' +
+                'a combined practice-wide summary. Use list_providers when individual provider ' +
+                'records are requested. Respect the authenticated user access restrictions ' +
+                'enforced by each function. Never invent patient, appointment, provider, ' +
+                'or practice statistics. Do not provide medical diagnoses or treatment ' +
+                'instructions. Request only the minimum information needed to perform a lookup.',
             tools: [
                 {
                     functionDeclarations:
@@ -2510,6 +2865,156 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
         }
 
 
+        case 'get_patient_summary': {
+            const breakdown = Array.isArray(toolResult.gender_breakdown)
+                ? toolResult.gender_breakdown
+                : [];
+
+            return (
+                `Active patients: ${Number(toolResult.active_patient_count || 0)}\n\n` +
+                `Gender breakdown:\n` +
+                (breakdown.length
+                    ? breakdown.map(item =>
+                        `- ${item.gender}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No active patients found.') +
+                (Number.isFinite(Number(toolResult.inactive_patient_count))
+                    ? `\n\nInactive patients: ${Number(toolResult.inactive_patient_count)}`
+                    : '')
+            );
+        }
+
+        case 'get_appointment_summary': {
+            const byStatus = Array.isArray(toolResult.by_status)
+                ? toolResult.by_status
+                : [];
+            const byProvider = Array.isArray(toolResult.by_provider)
+                ? toolResult.by_provider
+                : [];
+            const byType = Array.isArray(toolResult.by_appointment_type)
+                ? toolResult.by_appointment_type
+                : [];
+
+            return (
+                `Appointment summary: ${toolResult.from_date} through ${toolResult.to_date}\n` +
+                `Status filter: ${toolResult.status_filter || 'All statuses'}\n` +
+                `Total appointments: ${Number(toolResult.total_appointments || 0)}\n\n` +
+                `By status:\n` +
+                (byStatus.length
+                    ? byStatus.map(item =>
+                        `- ${item.status || 'Unknown'}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No appointments found.') +
+                `\n\nBy provider:\n` +
+                (byProvider.length
+                    ? byProvider.map(item =>
+                        `- ${item.provider}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No provider activity.') +
+                `\n\nBy appointment type:\n` +
+                (byType.length
+                    ? byType.map(item =>
+                        `- ${item.appointment_type}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No appointment types found.')
+            );
+        }
+
+        case 'get_master_data_summary': {
+            const specialties = Array.isArray(toolResult.providers_by_specialty)
+                ? toolResult.providers_by_specialty
+                : [];
+            const types = Array.isArray(toolResult.appointment_types)
+                ? toolResult.appointment_types
+                : [];
+
+            return (
+                `Active providers: ${Number(toolResult.active_provider_count || 0)}\n\n` +
+                `Providers by specialty:\n` +
+                (specialties.length
+                    ? specialties.map(item =>
+                        `- ${item.specialty}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No active providers found.') +
+                `\n\nActive appointment types (${Number(toolResult.active_appointment_type_count || 0)}):\n` +
+                (types.length
+                    ? types.map(item =>
+                        `- ${item.appointment_type_name}: ` +
+                        `${item.default_duration_minutes ?? 'Default duration not set'} minutes` +
+                        (item.description ? ` — ${item.description}` : '')
+                    ).join('\n')
+                    : '- No active appointment types found.') +
+                (Number.isFinite(Number(toolResult.inactive_provider_count))
+                    ? `\n\nInactive providers: ${Number(toolResult.inactive_provider_count)}`
+                    : '') +
+                (Number.isFinite(Number(toolResult.inactive_appointment_type_count))
+                    ? `\nInactive appointment types: ${Number(toolResult.inactive_appointment_type_count)}`
+                    : '')
+            );
+        }
+
+        case 'get_practice_overview': {
+            const patients = toolResult.patients || {};
+            const appointments = toolResult.appointments || {};
+            const master = toolResult.master_data || {};
+
+            const patientBreakdown = Array.isArray(patients.gender_breakdown)
+                ? patients.gender_breakdown
+                : [];
+            const appointmentStatuses = Array.isArray(appointments.by_status)
+                ? appointments.by_status
+                : [];
+            const specialties = Array.isArray(master.providers_by_specialty)
+                ? master.providers_by_specialty
+                : [];
+            const types = Array.isArray(master.appointment_types)
+                ? master.appointment_types
+                : [];
+
+            return (
+                `Practice overview\n` +
+                `Appointment period: ${appointments.from_date || 'Not specified'} through ${appointments.to_date || 'Not specified'}\n\n` +
+                `PATIENTS\n` +
+                `Active patients: ${Number(patients.active_patient_count || 0)}\n` +
+                (patientBreakdown.length
+                    ? patientBreakdown.map(item =>
+                        `- ${item.gender}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No active patients found.') +
+                (Number.isFinite(Number(patients.inactive_patient_count))
+                    ? `\nInactive patients: ${Number(patients.inactive_patient_count)}`
+                    : '') +
+                `\n\nAPPOINTMENTS\n` +
+                `Total appointments: ${Number(appointments.total_appointments || 0)}\n` +
+                (appointmentStatuses.length
+                    ? appointmentStatuses.map(item =>
+                        `- ${item.status || 'Unknown'}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No appointments found.') +
+                `\n\nPROVIDERS\n` +
+                `Active providers: ${Number(master.active_provider_count || 0)}\n` +
+                (specialties.length
+                    ? specialties.map(item =>
+                        `- ${item.specialty}: ${Number(item.count || 0)}`
+                    ).join('\n')
+                    : '- No active providers found.') +
+                `\n\nAPPOINTMENT TYPES (${Number(master.active_appointment_type_count || 0)} active)\n` +
+                (types.length
+                    ? types.map(item =>
+                        `- ${item.appointment_type_name}: ` +
+                        `${item.default_duration_minutes ?? 'Default duration not set'} minutes`
+                    ).join('\n')
+                    : '- No active appointment types found.') +
+                (Number.isFinite(Number(patients.inactive_patient_count)) &&
+                 Number.isFinite(Number(master.inactive_provider_count)) &&
+                 Number.isFinite(Number(master.inactive_appointment_type_count))
+                    ? `\n\nADMINISTRATIVE INACTIVE TOTALS\n` +
+                      `- Patients: ${Number(patients.inactive_patient_count)}\n` +
+                      `- Providers: ${Number(master.inactive_provider_count)}\n` +
+                      `- Appointment types: ${Number(master.inactive_appointment_type_count)}`
+                    : '')
+            );
+        }
         default:
             return 'The requested information was retrieved.';
     }
