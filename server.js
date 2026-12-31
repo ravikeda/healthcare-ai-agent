@@ -1906,7 +1906,7 @@ const AI_AGENT_TOOL_DECLARATIONS = [
     },
     {
         name: 'get_master_data_summary',
-        description: 'Summarize active providers by specialty and list active appointment types with their default durations. Admins may also see inactive totals.',
+        description: 'Summarize active providers by specialty and list appointment types with their active or inactive status, default durations, and descriptions. Admins can see both active and inactive appointment types; other authorized roles see active appointment types only.',
         parametersJsonSchema: {
             type: 'object',
             properties: {}
@@ -2441,11 +2441,13 @@ const AI_AGENT_TOOL_HANDLERS = {
             pool.query(
                 `SELECT
                     appointment_type_name,
+                    is_active,
                     default_duration_minutes,
                     description
                  FROM appointment_type_master
-                 WHERE is_active = TRUE
-                 ORDER BY appointment_type_name ASC`
+                 WHERE is_active = TRUE OR $1 = 'admin'
+                 ORDER BY appointment_type_name ASC`,
+                [user.role]
             )
         ]);
 
@@ -2457,9 +2459,10 @@ const AI_AGENT_TOOL_HANDLERS = {
                 specialty: row.specialty,
                 count: Number(row.count)
             })),
-            active_appointment_type_count: typeResult.rows.length,
+            active_appointment_type_count: typeResult.rows.filter(row => row.is_active).length,
             appointment_types: typeResult.rows.map(row => ({
                 appointment_type_name: row.appointment_type_name,
+                is_active: row.is_active,
                 default_duration_minutes: row.default_duration_minutes,
                 description: row.description
             }))
@@ -2683,13 +2686,18 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 'Use get_patient_summary for authorized patient totals and gender breakdowns. ' +
                 'Use get_appointment_summary for appointment totals and breakdowns by status, ' +
                 'provider, and appointment type within a requested date range. ' +
-                'Use get_master_data_summary for active providers by specialty and active ' +
-                'appointment types with default durations. Use get_practice_overview for ' +
+                'Use get_master_data_summary for active providers by specialty and appointment ' +
+                'types with their active or inactive status and default durations. Use get_practice_overview for ' +
                 'a combined practice-wide summary. Use list_providers when individual provider ' +
                 'records are requested. Respect the authenticated user access restrictions ' +
                 'enforced by each function. Never invent patient, appointment, provider, ' +
                 'or practice statistics. Do not provide medical diagnoses or treatment ' +
-                'instructions. Request only the minimum information needed to perform a lookup.',
+                'instructions. Request only the minimum information needed to perform a lookup. ' +
+                'For lists of records, use one line per record and separate fields with " | ". ' +
+                'Include all relevant requested fields on each line, using concise labels where needed. ' +
+                'Do not put each field on a separate line. Use a short heading followed by compact records. ' +
+                'Use paragraphs only for explanations or guidance where paragraph formatting improves readability. ' +
+                'For database questions, do not guess or manually invent records; use the appropriate function.',
             tools: [
                 {
                     functionDeclarations:
@@ -2722,13 +2730,12 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
             return (
                 `Found ${toolResult.count} provider(s):\n\n` +
                 toolResult.providers.map(provider =>
-                    `Provider ID: ${provider.provider_id}\n` +
-                    `Name: ${provider.provider_name}\n` +
-                    `Specialty: ${provider.specialty || 'Not specified'}\n` +
-                    `Email: ${provider.email || 'Not available'}\n` +
-                    `Phone: ${provider.phone || 'Not available'}\n` +
-                    `Status: ${provider.is_active ? 'Active' : 'Inactive'}`
-                ).join('\n\n')
+                    `ID: ${provider.provider_id} | ${provider.provider_name} | ` +
+                    `${provider.specialty || 'Not specified'} | ` +
+                    `${provider.email || 'Not available'} | ` +
+                    `${provider.phone || 'Not available'} | ` +
+                    `${provider.is_active ? 'Active' : 'Inactive'}`
+                ).join('\n')
             );
         }
 
@@ -2903,19 +2910,19 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 (byStatus.length
                     ? byStatus.map(item =>
                         `- ${item.status || 'Unknown'}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                    ).join(' | ')
                     : '- No appointments found.') +
                 `\n\nBy provider:\n` +
                 (byProvider.length
                     ? byProvider.map(item =>
                         `- ${item.provider}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                    ).join(' | ')
                     : '- No provider activity.') +
                 `\n\nBy appointment type:\n` +
                 (byType.length
                     ? byType.map(item =>
                         `- ${item.appointment_type}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                    ).join(' | ')
                     : '- No appointment types found.')
             );
         }
@@ -2928,29 +2935,43 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 ? toolResult.appointment_types
                 : [];
 
-            return (
-                `Active providers: ${Number(toolResult.active_provider_count || 0)}\n\n` +
-                `Providers by specialty:\n` +
+            const asksAppointmentTypes = /\bappointment\s+types?\b/i.test(message);
+            const asksProviders = /\bproviders?\b|\bphysicians?\b|\bdoctors?\b|\bnurses?\b|\bspecialt(?:y|ies)\b/i.test(message);
+            const isPracticeWide = /\bpractice[- ]wide\b|\bpractice\s+(?:overview|summary)\b/i.test(message);
+
+            const showProviders = isPracticeWide || !asksAppointmentTypes || asksProviders;
+            const showAppointmentTypes = isPracticeWide || !asksProviders || asksAppointmentTypes;
+
+            const providerSummary =
+                'Active providers: ' + Number(toolResult.active_provider_count || 0) + '\n\n' +
+                'Providers by specialty:\n' +
                 (specialties.length
                     ? specialties.map(item =>
-                        `- ${item.specialty}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                        '- ' + item.specialty + ': ' + Number(item.count || 0)
+                    ).join(' | ')
                     : '- No active providers found.') +
-                `\n\nActive appointment types (${Number(toolResult.active_appointment_type_count || 0)}):\n` +
+                (Number.isFinite(Number(toolResult.inactive_provider_count))
+                    ? '\nInactive providers: ' + Number(toolResult.inactive_provider_count)
+                    : '');
+
+            const appointmentTypeSummary =
+                'Appointment types (' + types.length + '):\n' +
                 (types.length
                     ? types.map(item =>
-                        `- ${item.appointment_type_name}: ` +
-                        `${item.default_duration_minutes ?? 'Default duration not set'} minutes` +
-                        (item.description ? ` — ${item.description}` : '')
+                        '- ' + (item.is_active ? 'Active' : 'Inactive') + ' | ' +
+                        item.appointment_type_name + ' | ' +
+                        (item.default_duration_minutes ?? 'Default duration not set') + ' minutes' +
+                        (item.description ? ' | ' + item.description : '')
                     ).join('\n')
-                    : '- No active appointment types found.') +
-                (Number.isFinite(Number(toolResult.inactive_provider_count))
-                    ? `\n\nInactive providers: ${Number(toolResult.inactive_provider_count)}`
-                    : '') +
+                    : '- No appointment types found.') +
                 (Number.isFinite(Number(toolResult.inactive_appointment_type_count))
-                    ? `\nInactive appointment types: ${Number(toolResult.inactive_appointment_type_count)}`
-                    : '')
-            );
+                    ? '\nInactive appointment types: ' + Number(toolResult.inactive_appointment_type_count)
+                    : '');
+
+            return [
+                showProviders ? providerSummary : '',
+                showAppointmentTypes ? appointmentTypeSummary : ''
+            ].filter(Boolean).join('\n\n');
         }
 
         case 'get_practice_overview': {
@@ -2979,7 +3000,7 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 (patientBreakdown.length
                     ? patientBreakdown.map(item =>
                         `- ${item.gender}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                    ).join(' | ')
                     : '- No active patients found.') +
                 (Number.isFinite(Number(patients.inactive_patient_count))
                     ? `\nInactive patients: ${Number(patients.inactive_patient_count)}`
@@ -2989,29 +3010,27 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 (appointmentStatuses.length
                     ? appointmentStatuses.map(item =>
                         `- ${item.status || 'Unknown'}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                    ).join(' | ')
                     : '- No appointments found.') +
                 `\n\nPROVIDERS\n` +
                 `Active providers: ${Number(master.active_provider_count || 0)}\n` +
                 (specialties.length
                     ? specialties.map(item =>
                         `- ${item.specialty}: ${Number(item.count || 0)}`
-                    ).join('\n')
+                    ).join(' | ')
                     : '- No active providers found.') +
-                `\n\nAPPOINTMENT TYPES (${Number(master.active_appointment_type_count || 0)} active)\n` +
+                `\n\nAPPOINTMENT TYPES (${Number(master.active_appointment_type_count || 0)} active; ${Number(master.inactive_appointment_type_count || 0)} inactive)\n` +
                 (types.length
                     ? types.map(item =>
-                        `- ${item.appointment_type_name}: ` +
+                        `- ${item.is_active ? 'Active' : 'Inactive'} | ${item.appointment_type_name} | ` +
                         `${item.default_duration_minutes ?? 'Default duration not set'} minutes`
                     ).join('\n')
-                    : '- No active appointment types found.') +
+                    : '- No appointment types found.') +
                 (Number.isFinite(Number(patients.inactive_patient_count)) &&
                  Number.isFinite(Number(master.inactive_provider_count)) &&
                  Number.isFinite(Number(master.inactive_appointment_type_count))
                     ? `\n\nADMINISTRATIVE INACTIVE TOTALS\n` +
-                      `- Patients: ${Number(patients.inactive_patient_count)}\n` +
-                      `- Providers: ${Number(master.inactive_provider_count)}\n` +
-                      `- Appointment types: ${Number(master.inactive_appointment_type_count)}`
+                      `Patients: ${Number(patients.inactive_patient_count)} | Providers: ${Number(master.inactive_provider_count)} | Appointment types: ${Number(master.inactive_appointment_type_count)}`
                     : '')
             );
         }
