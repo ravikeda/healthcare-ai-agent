@@ -2657,3 +2657,70 @@ textarea:focus-visible {
     outline: 2px solid #2563eb;
     outline-offset: 2px;
 }
+
+/* AI ASSISTANT - CLICKABLE EXAMPLE PROMPTS */
+#assistantView #chatMessages:has(.chat-welcome) {
+    height: auto;
+    min-height: 300px;
+    padding: 28px 16px;
+}
+
+#assistantView .chat-welcome {
+    width: 100%;
+    max-width: 760px;
+}
+
+#assistantView .chat-example-prompts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    margin: 22px auto 4px;
+    max-width: 720px;
+}
+
+#assistantView .chat-example-button {
+    appearance: none;
+    padding: 10px 15px;
+    border: 1px solid #d5dee8;
+    border-radius: 12px;
+    background: #ffffff;
+    color: #294563;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.35;
+    cursor: pointer;
+    transition: background-color .15s ease, border-color .15s ease;
+}
+
+#assistantView .chat-example-button:hover {
+    background: #edf4fb;
+    border-color: #9bb5d1;
+}
+
+#assistantView .chat-example-button:focus-visible {
+    outline: 2px solid #3977b8;
+    outline-offset: 3px;
+}
+
+#assistantView .chat-example-button:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+@media (max-width: 650px) {
+    #assistantView #chatMessages:has(.chat-welcome) {
+        min-height: 320px;
+        padding: 22px 8px;
+    }
+
+    #assistantView .chat-example-prompts {
+        gap: 8px;
+        margin-top: 18px;
+    }
+
+    #assistantView .chat-example-button {
+        padding: 9px 11px;
+        font-size: 12px;
+    }
+}

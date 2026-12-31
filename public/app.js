@@ -183,7 +183,14 @@ function showAssistantScreen() {
                 <section id="chatMessages" class="chat-messages" aria-live="polite">
                     <div class="chat-welcome">
                         <h3>How can I help?</h3>
-                        <p>Ask about patients, appointments, and other healthcare information.</p>
+                        <p>Choose an example or type your own question.</p>
+                        <div class="chat-example-prompts">
+                            <button type="button" class="chat-example-button" data-chat-prompt="I want to find a patient. Please ask me for their first and last name before searching.">Find a patient</button>
+                            <button type="button" class="chat-example-button" data-chat-prompt="Summarize appointments for January 1, 2026 through December 31, 2026.">Summarize appointments</button>
+                            <button type="button" class="chat-example-button" data-chat-prompt="List the active providers in the practice.">List active providers</button>
+                            <button type="button" class="chat-example-button" data-chat-prompt="Show the active appointment types and their default durations.">Show appointment types</button>
+                            <button type="button" class="chat-example-button" data-chat-prompt="Give me a practice overview from January 1, 2026 through December 31, 2026.">Practice overview</button>
+                        </div>
                     </div>
                 </section>
             </section>
@@ -1194,6 +1201,22 @@ function showAssistantScreen() {
     const chatInput = document.getElementById('chatInput');
 
     chatForm.addEventListener('submit', sendMessage);
+
+    // Example prompts use the existing authenticated chat workflow.
+    document.getElementById('chatMessages')
+        .addEventListener('click', (event) => {
+            const promptButton = event.target.closest('[data-chat-prompt]');
+
+            if (!promptButton || isSending) {
+                return;
+            }
+
+            chatInput.value = promptButton.dataset.chatPrompt;
+            document.getElementById('characterCount').textContent =
+                `${chatInput.value.length} / 2000`;
+
+            chatForm.requestSubmit();
+        });
 
     chatInput.addEventListener('input', () => {
         document.getElementById('characterCount').textContent =
@@ -5074,7 +5097,14 @@ function startNewConversation() {
     chatMessages.innerHTML = `
         <div class="chat-welcome">
             <h3>New conversation started</h3>
-            <p>Ask a new question to begin.</p>
+            <p>Choose an example or type your own question.</p>
+            <div class="chat-example-prompts">
+                <button type="button" class="chat-example-button" data-chat-prompt="I want to find a patient. Please ask me for their first and last name before searching.">Find a patient</button>
+                <button type="button" class="chat-example-button" data-chat-prompt="Summarize appointments for January 1, 2026 through December 31, 2026.">Summarize appointments</button>
+                <button type="button" class="chat-example-button" data-chat-prompt="List the active providers in the practice.">List active providers</button>
+                <button type="button" class="chat-example-button" data-chat-prompt="Show the active appointment types and their default durations.">Show appointment types</button>
+                <button type="button" class="chat-example-button" data-chat-prompt="Give me a practice overview from January 1, 2026 through December 31, 2026.">Practice overview</button>
+            </div>
         </div>
     `;
 
