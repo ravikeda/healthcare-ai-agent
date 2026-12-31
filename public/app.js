@@ -331,11 +331,12 @@ function showAssistantScreen() {
                                 <th>Gender</th>
                                 <th>Email</th>
                                 <th>Phone</th>
+                                <th>Action</th>
                             </tr>
                         </thead>
                         <tbody id="patientsTableBody">
                             <tr>
-                                <td colspan="7">Patient records have not been loaded.</td>
+                                <td colspan="8">Patient records have not been loaded.</td>
                             </tr>
                         </tbody>
                     </table>
@@ -2142,7 +2143,7 @@ function renderPatients() {
     if (filteredPatients.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
-        cell.colSpan = 7;
+        cell.colSpan = 8;
         cell.textContent = patients.length === 0
             ? 'No active patients are available.'
             : 'No patients match your search.';
@@ -2183,6 +2184,21 @@ function renderPatients() {
                 row.appendChild(cell);
             });
 
+            const actionCell = document.createElement('td');
+            const viewButton = document.createElement('button');
+            viewButton.type = 'button';
+            viewButton.className = 'secondary-button';
+            viewButton.textContent = 'View/Edit';
+            viewButton.setAttribute(
+                'aria-label',
+                `View details for ${patient.first_name} ${patient.last_name}`
+            );
+            viewButton.addEventListener('click', (event) => {
+                event.stopPropagation();
+                showPatientDetails(patient.patient_id);
+            });
+            actionCell.appendChild(viewButton);
+            row.appendChild(actionCell);
             tableBody.appendChild(row);
         });
     }
@@ -5218,7 +5234,7 @@ function renderAppointments() {
             const detailsButton = document.createElement('button');
             detailsButton.type = 'button';
             detailsButton.className = 'secondary-button';
-            detailsButton.textContent = 'View Details';
+            detailsButton.textContent = 'View/Edit';
             detailsButton.addEventListener('click', () => {
                 showAppointmentDetails(appointment.appointment_id);
             });
