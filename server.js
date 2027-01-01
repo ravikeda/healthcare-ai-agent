@@ -2708,7 +2708,32 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
     });
 
     // Check whether Gemini requested a backend tool.
-    const functionCall = response.functionCalls?.[0];
+    // Route explicit practice-wide requests to the combined overview.
+    let functionCall = response.functionCalls?.[0];
+
+    const practiceWideRequest =
+        /\bpractice[- ]wide\b|\bpractice\s+(?:overview|summary)\b/i.test(message);
+
+    if (practiceWideRequest) {
+        const explicitDateRange = message.match(
+            /\b(?:from\s+)?(\d{4}-\d{2}-\d{2})\s+(?:to|through|until)\s+(\d{4}-\d{2}-\d{2})\b/i
+        );
+
+        const reportYear = new Date().getFullYear();
+
+        functionCall = {
+            name: 'get_practice_overview',
+            args: explicitDateRange
+                ? {
+                    from_date: explicitDateRange[1],
+                    to_date: explicitDateRange[2]
+                }
+                : {
+                    from_date: reportYear + '-01-01',
+                    to_date: reportYear + '-12-31'
+                }
+        };
+    }
 
     // No tool requested: use Gemini's normal text response.
     if (!functionCall) {
