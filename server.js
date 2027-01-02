@@ -1875,10 +1875,19 @@ const AI_AGENT_TOOL_DECLARATIONS = [
     },
     {
         name: 'get_patient_summary',
-        description: 'Summarize active patients the authenticated user is authorized to access, including gender breakdown. Admins may also see the inactive patient count.',
+        description: 'Summarize active patients the authenticated user is authorized to access, including gender breakdown and, when dates are supplied, new active registrations. Admins may also see the inactive patient count.',
         parametersJsonSchema: {
             type: 'object',
-            properties: {}
+            properties: {
+                from_date: {
+                    type: 'string',
+                    description: 'Optional start date in YYYY-MM-DD format; must be supplied with to_date.'
+                },
+                to_date: {
+                    type: 'string',
+                    description: 'Optional end date in YYYY-MM-DD format; must be supplied with from_date.'
+                }
+            }
         }
     },
     {
@@ -2225,58 +2234,135 @@ const AI_AGENT_TOOL_HANDLERS = {
             throw new Error('Access denied. Authorized healthcare role required.');
         }
 
+        args = args || {};
+
+        const hasFromDate = args.from_date !== undefined && args.from_date !== null;
+        const hasToDate = args.to_date !== undefined && args.to_date !== null;
+
+        if (hasFromDate !== hasToDate) {
+            throw new Error('Both from_date and to_date must be supplied together.');
+        }
+
+        let fromDate = null;
+        let toDate = null;
+
+        if (hasFromDate) {
+            fromDate = args.from_date;
+            toDate = args.to_date;
+
+            function isValidISODate(value) {
+                if (
+                    typeof value !== 'string' ||
+                    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+                ) {
+                    return false;
+                }
+
+                const parsed = new Date(`${value}T00:00:00.000Z`);
+
+                return (
+                    !Number.isNaN(parsed.getTime()) &&
+                    parsed.toISOString().slice(0, 10) === value
+                );
+            }
+
+            if (!isValidISODate(fromDate) || !isValidISODate(toDate)) {
+                throw new Error('Dates must be valid YYYY-MM-DD values.');
+            }
+
+            if (fromDate > toDate) {
+                throw new Error('The start date cannot be after the end date.');
+            }
+
+            const rangeDays =
+                (Date.parse(`${toDate}T00:00:00.000Z`) -
+                 Date.parse(`${fromDate}T00:00:00.000Z`)) / 86400000 + 1;
+
+            if (rangeDays > 366) {
+                throw new Error('Patient summary date range cannot exceed 366 days.');
+            }
+        }
+
         const userId = Number(user.user_id);
+
         if (!Number.isSafeInteger(userId) || userId <= 0) {
             throw new Error('A valid authenticated user is required.');
         }
 
-        const genderResult = await pool.query(
-            `SELECT
-                COALESCE(NULLIF(BTRIM(p.gender), ''), 'Unknown / not recorded') AS gender,
-                COUNT(*)::int AS count
-             FROM patients p
-             WHERE p.is_active = TRUE
-               AND (
-                    $1::text = 'admin'
-                    OR EXISTS (
-                        SELECT 1
-                        FROM patient_user_assignments a
-                        WHERE a.patient_id = p.patient_id
-                          AND a.user_id = $2
-                          AND a.assignment_role = $1
-                          AND a.is_active = TRUE
-                    )
-               )
-             GROUP BY COALESCE(NULLIF(BTRIM(p.gender), ''), 'Unknown / not recorded')
-             ORDER BY gender`,
-            [user.role, userId]
-        );
+        const accessFilter = `
+            (
+                $1::text = 'admin'
+                OR EXISTS (
+                    SELECT 1
+                    FROM patient_user_assignments a
+                    WHERE a.patient_id = p.patient_id
+                      AND a.user_id = $2
+                      AND a.assignment_role = $1
+                      AND a.is_active = TRUE
+                )
+            )
+        `;
 
-        const genderBreakdown = genderResult.rows.map(row => ({
-            gender: row.gender,
-            count: Number(row.count)
-        }));
+        const params = [user.role, userId, fromDate, toDate];
+
+        const [genderResult, totalsResult] = await Promise.all([
+            pool.query(
+                `SELECT
+                    COALESCE(NULLIF(BTRIM(p.gender), ''), 'Unknown / not recorded') AS gender,
+                    COUNT(*)::int AS count
+                 FROM patients p
+                 WHERE p.is_active = TRUE
+                   AND ${accessFilter}
+                 GROUP BY COALESCE(NULLIF(BTRIM(p.gender), ''), 'Unknown / not recorded')
+                 ORDER BY gender`,
+                params.slice(0, 2)
+            ),
+            pool.query(
+                `SELECT
+                    COUNT(*) FILTER (
+                        WHERE p.is_active = TRUE
+                    )::int AS active_patient_count,
+                    COUNT(*) FILTER (
+                        WHERE p.is_active = TRUE
+                          AND $3::date IS NOT NULL
+                          AND p.created_at >= $3::date
+                          AND p.created_at < ($4::date + INTERVAL '1 day')
+                    )::int AS new_active_patient_count,
+                    CASE
+                        WHEN $1::text = 'admin'
+                        THEN COUNT(*) FILTER (
+                            WHERE p.is_active = FALSE
+                        )::int
+                        ELSE NULL
+                    END AS inactive_patient_count
+                 FROM patients p
+                 WHERE ${accessFilter}`,
+                params
+            )
+        ]);
 
         const result = {
-            active_patient_count: genderBreakdown.reduce(
-                (total, row) => total + row.count, 0
+            active_patient_count: Number(
+                totalsResult.rows[0]?.active_patient_count || 0
             ),
-            gender_breakdown: genderBreakdown
+            gender_breakdown: genderResult.rows.map(row => ({
+                gender: row.gender,
+                count: Number(row.count)
+            })),
+            new_active_patient_count: hasFromDate
+                ? Number(totalsResult.rows[0]?.new_active_patient_count || 0)
+                : null,
+            from_date: fromDate,
+            to_date: toDate
         };
 
         if (user.role === 'admin') {
-            const inactiveResult = await pool.query(
-                `SELECT COUNT(*)::int AS count
-                 FROM patients
-                 WHERE is_active = FALSE`
-            );
             result.inactive_patient_count =
-                Number(inactiveResult.rows[0]?.count || 0);
+                Number(totalsResult.rows[0]?.inactive_patient_count || 0);
         }
 
         return result;
     },
-
     // Aggregate appointment summary; no patient-identifying information is returned.
     async get_appointment_summary(args, user) {
 
@@ -2499,7 +2585,10 @@ const AI_AGENT_TOOL_HANDLERS = {
         }
 
         const [patients, appointments, masterData] = await Promise.all([
-            AI_AGENT_TOOL_HANDLERS.get_patient_summary({}, user),
+            AI_AGENT_TOOL_HANDLERS.get_patient_summary({
+                from_date: args.from_date,
+                to_date: args.to_date
+            }, user),
             AI_AGENT_TOOL_HANDLERS.get_appointment_summary({
                 from_date: args.from_date,
                 to_date: args.to_date
@@ -2657,15 +2746,96 @@ async function getGeminiClient() {
 // GEMINI AI AGENT - OPTIMIZED SINGLE CALL
 // ==========================================
 
+// Deterministically route clear aggregate patient-summary requests.
+function resolveAggregatePatientSummaryIntent(message) {
+    const text = String(message || '').trim();
+
+    const isIndividualPatientRequest =
+        /\bpatient\s+(?:id|#)\s*#?\s*\d+\b/i.test(text) ||
+        /\b(?:for|of)\s+(?:the\s+)?patient\s+[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*)+\s*[?.!]*$/i.test(text) ||
+        /\bpatient\s+(?:named\s+)?[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*)+\s*[?.!]*$/i.test(text);
+
+    const isAggregateRequest =
+        /\b(?:aggregate|summary|statistics|stats|totals|counts)\b[\s\S]{0,60}\bpatients?\b/i.test(text) ||
+        /\bpatients?\b[\s\S]{0,60}\b(?:summary|statistics|stats|totals|counts)\b/i.test(text) ||
+        /\btotal\s+(?:number\s+of\s+)?active\s+patients\b/i.test(text) ||
+        /\bnew\s+active\s+registrations\b/i.test(text);
+
+    if (!isAggregateRequest || isIndividualPatientRequest) {
+        return null;
+    }
+
+    const explicitDateRange = text.match(
+        /\b(?:from\s+)?(\d{4}-\d{2}-\d{2})\s+(?:to|through|until)\s+(\d{4}-\d{2}-\d{2})\b/i
+    );
+
+    const yearMatch = text.match(/\b(?:19|20|21)\d{2}\b/);
+
+    const args = {};
+
+    if (explicitDateRange) {
+        args.from_date = explicitDateRange[1];
+        args.to_date = explicitDateRange[2];
+    } else if (yearMatch) {
+        const year = Number(yearMatch[0]);
+        args.from_date = `${year}-01-01`;
+        args.to_date = `${year}-12-31`;
+    }
+
+    return {
+        functionCall: {
+            name: 'get_patient_summary',
+            args
+        }
+    };
+}
+
 async function runGeminiAIAgent(message, previousContents = [], user) {
 
+    const aggregatePatientSummary =
+        resolveAggregatePatientSummaryIntent(message);
+
+    let functionCall = null
+
+    const practiceWideRequest =
+        /\bpractice[- ]wide\b|\bpractice\s+(?:overview|summary)\b/i.test(message);
+
+    if (!functionCall && practiceWideRequest) {
+        const explicitDateRange = message.match(
+            /\b(?:from\s+)?(\d{4}-\d{2}-\d{2})\s+(?:to|through|until)\s+(\d{4}-\d{2}-\d{2})\b/i
+        );
+
+        const reportYear = new Date().getFullYear();
+
+        functionCall = {
+            name: 'get_practice_overview',
+            args: explicitDateRange
+                ? {
+                    from_date: explicitDateRange[1],
+                    to_date: explicitDateRange[2]
+                }
+                : {
+                    from_date: reportYear + '-01-01',
+                    to_date: reportYear + '-12-31'
+                }
+        };
+    }
+
+    if (!functionCall && aggregatePatientSummary) {
+        functionCall = aggregatePatientSummary.functionCall;
+    }
+
+    let response = null;
+
+    // Use Gemini only when deterministic routing does not apply.
+    if (!functionCall) {
     const ai = await getGeminiClient();
 
     const model =
         process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
     // Only one Gemini API call is made here.
-    const response = await ai.models.generateContent({
+    response = await ai.models.generateContent({
 
         model,
 
@@ -2707,39 +2877,13 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
         }
     });
 
-    // Check whether Gemini requested a backend tool.
-    // Route explicit practice-wide requests to the combined overview.
-    let functionCall = response.functionCalls?.[0];
-
-    const practiceWideRequest =
-        /\bpractice[- ]wide\b|\bpractice\s+(?:overview|summary)\b/i.test(message);
-
-    if (practiceWideRequest) {
-        const explicitDateRange = message.match(
-            /\b(?:from\s+)?(\d{4}-\d{2}-\d{2})\s+(?:to|through|until)\s+(\d{4}-\d{2}-\d{2})\b/i
-        );
-
-        const reportYear = new Date().getFullYear();
-
-        functionCall = {
-            name: 'get_practice_overview',
-            args: explicitDateRange
-                ? {
-                    from_date: explicitDateRange[1],
-                    to_date: explicitDateRange[2]
-                }
-                : {
-                    from_date: reportYear + '-01-01',
-                    to_date: reportYear + '-12-31'
-                }
-        };
+        functionCall = response.functionCalls?.[0];
     }
 
     // No tool requested: use Gemini's normal text response.
     if (!functionCall) {
-        return response.text || 'I could not generate a response.';
+        return response?.text || 'I could not generate a response.';
     }
-
     // Execute the authorized backend tool.
     const toolResult = await executeAIAgentTool(functionCall, user);
 
@@ -2902,15 +3046,27 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 ? toolResult.gender_breakdown
                 : [];
 
+            const hasNewRegistrationCount =
+                toolResult.new_active_patient_count !== null &&
+                toolResult.new_active_patient_count !== undefined;
+
+            const hasInactivePatientCount =
+                toolResult.inactive_patient_count !== null &&
+                toolResult.inactive_patient_count !== undefined &&
+                Number.isFinite(Number(toolResult.inactive_patient_count));
+
             return (
-                `Active patients: ${Number(toolResult.active_patient_count || 0)}\n\n` +
-                `Gender breakdown:\n` +
+                `Active patients: ${Number(toolResult.active_patient_count || 0)}\n` +
+                (hasNewRegistrationCount
+                    ? `New active registrations: ${Number(toolResult.new_active_patient_count)}\n`
+                    : '') +
+                `\nGender breakdown:\n` +
                 (breakdown.length
                     ? breakdown.map(item =>
                         `- ${item.gender}: ${Number(item.count || 0)}`
                     ).join('\n')
                     : '- No active patients found.') +
-                (Number.isFinite(Number(toolResult.inactive_patient_count))
+                (hasInactivePatientCount
                     ? `\n\nInactive patients: ${Number(toolResult.inactive_patient_count)}`
                     : '')
             );
@@ -3017,17 +3173,33 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                 ? master.appointment_types
                 : [];
 
+            const hasNewRegistrationCount =
+                patients.new_active_patient_count !== null &&
+                patients.new_active_patient_count !== undefined;
+
+            const hasInactiveTotals =
+                patients.inactive_patient_count !== null &&
+                patients.inactive_patient_count !== undefined &&
+                master.inactive_provider_count !== null &&
+                master.inactive_provider_count !== undefined &&
+                master.inactive_appointment_type_count !== null &&
+                master.inactive_appointment_type_count !== undefined;
+
             return (
                 `Practice overview\n` +
                 `Appointment period: ${appointments.from_date || 'Not specified'} through ${appointments.to_date || 'Not specified'}\n\n` +
                 `PATIENTS\n` +
                 `Active patients: ${Number(patients.active_patient_count || 0)}\n` +
+                (hasNewRegistrationCount
+                    ? `New active registrations: ${Number(patients.new_active_patient_count)}\n`
+                    : '') +
                 (patientBreakdown.length
                     ? patientBreakdown.map(item =>
                         `- ${item.gender}: ${Number(item.count || 0)}`
                     ).join(' | ')
                     : '- No active patients found.') +
-                (Number.isFinite(Number(patients.inactive_patient_count))
+                (patients.inactive_patient_count !== null &&
+                 patients.inactive_patient_count !== undefined
                     ? `\nInactive patients: ${Number(patients.inactive_patient_count)}`
                     : '') +
                 `\n\nAPPOINTMENTS\n` +
@@ -3044,16 +3216,20 @@ async function runGeminiAIAgent(message, previousContents = [], user) {
                         `- ${item.specialty}: ${Number(item.count || 0)}`
                     ).join(' | ')
                     : '- No active providers found.') +
-                `\n\nAPPOINTMENT TYPES (${Number(master.active_appointment_type_count || 0)} active; ${Number(master.inactive_appointment_type_count || 0)} inactive)\n` +
+                `\n\nAPPOINTMENT TYPES (${Number(master.active_appointment_type_count || 0)} active` +
+                (master.inactive_appointment_type_count !== null &&
+                 master.inactive_appointment_type_count !== undefined
+                    ? `; ${Number(master.inactive_appointment_type_count)} inactive`
+                    : '') +
+                `)\n` +
                 (types.length
                     ? types.map(item =>
                         `- ${item.is_active ? 'Active' : 'Inactive'} | ${item.appointment_type_name} | ` +
-                        `${item.default_duration_minutes ?? 'Default duration not set'} minutes`
+                        `${item.default_duration_minutes ?? 'Default duration not set'} minutes` +
+                        (item.description ? ` | ${item.description}` : '')
                     ).join('\n')
                     : '- No appointment types found.') +
-                (Number.isFinite(Number(patients.inactive_patient_count)) &&
-                 Number.isFinite(Number(master.inactive_provider_count)) &&
-                 Number.isFinite(Number(master.inactive_appointment_type_count))
+                (hasInactiveTotals
                     ? `\n\nADMINISTRATIVE INACTIVE TOTALS\n` +
                       `Patients: ${Number(patients.inactive_patient_count)} | Providers: ${Number(master.inactive_provider_count)} | Appointment types: ${Number(master.inactive_appointment_type_count)}`
                     : '')
@@ -6597,6 +6773,7 @@ app.post(
 
 
 			if (
+				!resolveAggregatePatientSummaryIntent(message) &&
 				patientNameMatch &&
 				!/^\s*(?:show|find|get|retrieve|look\s+up|check)\s+(?:(?:scheduled|confirmed|cancelled)\s+)?appointments?\s+(?:for|of)\s+patient\s+(?:number\s+)?(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s*[?.!]*$/i.test(message)
 			) {

@@ -966,8 +966,10 @@ function showAssistantScreen() {
 
     document.getElementById('appointmentsTab')
         .addEventListener('click', () => switchView('appointments'));
-    document.getElementById('patientInsuranceTab')
-        .addEventListener('click', () => switchView('patientInsurance'));
+    const patientInsuranceNavButton = document.getElementById('patientInsuranceTab');
+    if (patientInsuranceNavButton) {
+        patientInsuranceNavButton.addEventListener('click', () => switchView('patientInsurance'));
+    }
 
     document.getElementById('refreshPatientInsuranceButton')
         .addEventListener('click', loadPatientInsurance);
@@ -1299,7 +1301,9 @@ function switchView(view) {
         'active',
         view === 'appointments' || view === 'appointmentDetails'
     );
-    patientInsuranceTab.classList.toggle('active', view === 'patientInsurance');
+    if (patientInsuranceTab) {
+        patientInsuranceTab.classList.toggle('active', view === 'patientInsurance');
+    }
 
     if (inactivePatientsNavTab) {
         inactivePatientsNavTab.classList.toggle(
